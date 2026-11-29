@@ -956,7 +956,7 @@ function renderAnalysis() {
         <dt>Páginas</dt><dd>${item.pages ?? '—'}</dd>
         <dt>Palavras lidas</dt><dd>${item.words ? item.words.toLocaleString('pt-BR') : '—'}</dd>
         <dt>Motor</dt><dd>${esc(engine)}</dd>
-        <dt>Versão do gerador</dt><dd>${item.engine ? `${esc(item.engine.app)} · esquema ${item.engine.schema} · motor <code>${esc(item.engine.build)}</code>` : 'anterior à 4.1.0'}</dd>
+        <dt>Versão do gerador</dt><dd>${item.engine ? `${esc(item.engine.app)} · esquema ${item.engine.schema} · motor <code>${esc(item.engine.build)}</code>${item.engine.dir ? `<br><span class="muted">pasta: ${esc(item.engine.dir)}</span>` : ''}` : 'anterior à 4.1.0'}</dd>
         <dt>Prompt</dt><dd>${esc(item.engine?.prompt || (item.provider === 'regras' ? 'nenhum (modo Regras)' : '—'))}</dd>
         <dt>Gerador</dt><dd class="muted">${esc(item.engine?.generator || '—')}</dd>
         ${item.warning ? `<dt>Observação</dt><dd class="muted">${esc(item.warning)}</dd>` : ''}
@@ -1442,7 +1442,8 @@ function init() {
   // versão do app (⚙️ Configurações e dica no logotipo): confirma que a versão aberta é a nova
   api('/api/version').then((v) => {
     const txt = `versão ${v.version}${v.build ? ' · ' + v.build.split('-').reverse().join('/') : ''}`;
-    $('#appVersion').textContent = txt + (v.engine ? ` · esquema ${v.engine.schema} · motor ${v.engine.build}` : '');
+    $('#appVersion').textContent = txt + (v.engine ? ` · esquema ${v.engine.schema} · motor ${v.engine.build}` : '') + (v.dir ? ` · pasta ${v.dir}` : '');
+    $('#verBadge').title = `Versão do gerador em uso · pasta do app: ${v.dir || '?'}`;
     $('#brandHome').title = 'PDF para Fluxograma · ' + txt;
     $('#verBadge').textContent = 'v' + (v.engine?.app || v.version);
     if (v.engine) {

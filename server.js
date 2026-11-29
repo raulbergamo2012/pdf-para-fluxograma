@@ -44,7 +44,7 @@ refreshEngine();
 /** o que identifica o gerador usado num resultado (vai na resposta da API e no console) */
 function engineInfo(extra = {}) {
   refreshEngine();
-  return { app: V.appVersion(), schema: V.SCHEMA_VERSION, build: ENGINE.build, serverVersion: VERSION, serverStale: V.appVersion() !== VERSION, ...extra };
+  return { app: V.appVersion(), schema: V.SCHEMA_VERSION, build: ENGINE.build, serverVersion: VERSION, serverStale: V.appVersion() !== VERSION, dir: APP_DIR, ...extra };
 }
 
 const ROOT = __dirname;

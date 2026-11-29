@@ -46,7 +46,9 @@ motor antigo na memória — e o mesmo PDF gerava exatamente o mesmo resultado. 
 
 ### Passo a passo para gerar um resultado totalmente novo
 1. Feche **todas** as janelas pretas do app (e abas antigas do navegador com o app).
-2. Dê dois cliques no `INICIAR.bat` desta pasta. A janela preta deve mostrar `versão 4.1.0` e a pasta correta.
+2. Dê dois cliques no `INICIAR.bat` **desta** pasta (se houver outras cópias do projeto no computador, confira o
+   caminho). A janela preta deve mostrar `versão 4.1.0` e esta pasta; em ⚙️ Configurações, no rodapé, aparece a
+   versão, o motor e a pasta em uso.
 3. No navegador, confira o selo **v4.1.0** no cabeçalho (ao lado de "Processamento local"). Se aparecer uma faixa
    vermelha no topo, clique em **Recarregar**.
 4. Envie o PDF de novo (não abra o item antigo do histórico). Embaixo do título deve aparecer
