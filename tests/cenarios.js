@@ -232,7 +232,7 @@ async function scenario(name, label, fn) {
   await scenario('func_um_responsavel', 'F1 um responsável: organização por etapas (raia única não acrescenta)', () => {
     const { fm, lanes, fin } = F('func_um_responsavel');
     assert.deepStrictEqual(lanes, [], 'sem raias'); assert(!fm.handoffs.length, 'sem transferências');
-    assert(fin.issues.some((i) => /Só há um responsável no documento \("Técnico"\)/.test(i.message)), 'a Análise informa o responsável único e o motivo');
+    assert(fin.issues.some((i) => /só há um responsável no documento \("Técnico"\)/.test(i.message)), 'a Análise informa o responsável único e o motivo');
   });
   await scenario('func_dois_responsaveis', 'F2 dois responsáveis: cada atividade na raia de quem faz', () => {
     const { lanes, laneOf, fm } = F('func_dois_responsaveis');
@@ -256,7 +256,8 @@ async function scenario(name, label, fn) {
       const d = r.byLabel(/Internet não funciona\?/);
       assert(d, 'pergunta negativa preservada');
       assert(/^Reiniciar roteador/.test(to(r, d, 'Sim')?.label), 'Sim (há problema) → ação corretiva: ' + to(r, d, 'Sim')?.label);
-      assert(isEnd(to(r, d, 'Não')) && !failEnd(to(r, d, 'Não')), 'Não (conexão normal, atendimento encerrado) → Fim, sem caixa "Estar normal"');
+      const enc = to(r, d, 'Não');
+      assert(/^Encerrar atendimento$/.test(enc?.label) && r.m.edges.some((e) => e.from === enc.id && isEnd(r.m.nodes.get(e.to)) && !failEnd(r.m.nodes.get(e.to))), 'Não (conexão normal, atendimento encerrado) → "Encerrar atendimento" → Fim (encerramento preservado), sem caixa "Estar normal": ' + enc?.label);
       assert(!r.byLabel(/^Estar normal|Resolver problema/), 'frase de RESULTADO não vira atividade');
       assert(r.has(r.byLabel(/^Reiniciar roteador/), r.byLabel(/^Testar conexão/)), '"Após reiniciar, teste" continua a partir da correção (não volta para "Verificar luz")');
       const v = r.byLabel(/Conexão volta\?/);

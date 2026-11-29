@@ -14,20 +14,25 @@ function gen(raw, title = 'Documento') {
   const text = stripMeta(raw).text;
   const report = {};
   const code = heuristicMermaid(text, title, 'TD', 'raias', { report });
-  const fin = finalize(code, { text, type: 'raias', interpreted: !!report.warnings.length, content: report.content, sources: report.sources, observations: report.observations });
+  const fin = finalize(code, { text, type: 'raias', interpreted: !!report.warnings.length, content: report.content, sources: report.sources, observations: report.observations, notes: report.warnings, removed: stripMeta(raw).removed });
   const m = fromMermaid(fin.code);
   const nodes = [...m.nodes.values()];
   const by = (re) => nodes.find((n) => re.test(n.label));
   const outs = (n) => m.edges.filter((e) => e.from === n?.id);
   const reaches = (a, b) => { const seen = new Set([a.id]), st = [a.id]; while (st.length) { const id = st.pop(); if (id === b.id) return true; for (const e of m.edges) if (e.from === id && !seen.has(e.to)) { seen.add(e.to); st.push(e.to); } } return false; };
-  return { code: fin.code, issues: fin.issues, m, nodes, by, outs, reaches, functional: fin.functional, end: nodes.find((n) => n.type === 'end') };
+  return { code: fin.code, issues: [...report.warnings.map((m) => ({ level: 'interpretação', message: m })), ...fin.issues], m, nodes, by, outs, reaches, functional: fin.functional, end: nodes.find((n) => n.type === 'end') };
 }
 /** regras que valem para TODO resultado */
 function universal(r) {
   const pre = r.functional?.prerender || [];
-  assert.strictEqual(pre.length, 16, 'validação antes de desenhar com 16 critérios');
+  assert.strictEqual(pre.length, 20, 'validação antes de desenhar com 20 critérios');
   const bad = pre.filter((c) => !c.ok && c.id !== 11);
   assert(!bad.length, 'critérios reprovados: ' + bad.map((c) => `${c.id} ${c.detail}`).join(' | '));
+  // cobertura: toda instrução do documento está no fluxo, na análise com motivo, ou foi descartada com motivo
+  const miss = (r.functional.coverage?.items || []).filter((i) => i.where === 'ausente');
+  assert(!miss.length && !pre.find((c) => c.id === 19).registered, 'instruções fora do fluxo sem motivo: ' + miss.map((i) => i.text).join(' | '));
+  // nenhuma escolha "Deseja…?" sem marca de opcional no texto
+  assert(!r.issues.some((i) => /não é escolha no documento/.test(i.message)), 'escolha inventada chegou à validação final');
   assert(!r.m.groups.some((g) => /n[aã]o especificado/i.test(g.title)), 'raia "Responsável não especificado"');
   assert(!r.nodes.some((n) => /caminho n[aã]o (documentado|descrito)|processo conclu[ií]do/i.test(n.label)), 'caixa inventada');
   for (const n of r.nodes) if (n.type !== 'start' && n.type !== 'end') assert(n.label.split(/\s+/).length <= 5, 'mais de 5 palavras: ' + n.label);
@@ -48,7 +53,7 @@ async function t(name, fn) {
     const r = gen(`Conferência de notas fiscais\n\n1. O analista recebe a nota fiscal.\n2. O analista confere os valores da nota.\n3. O analista arquiva a nota no sistema de documentos.`);
     universal(r);
     assert(!r.m.groups.length, 'sem raias com um responsável só');
-    assert(r.issues.some((i) => /Só há um responsável/.test(i.message)), 'análise explica a ausência de raias');
+    assert(r.issues.some((i) => /só há um responsável/i.test(i.message)), 'análise explica a ausência de raias');
   });
 
   await t('02 vários responsáveis → uma raia por responsável real', () => {
@@ -200,6 +205,98 @@ async function t(name, fn) {
     const m = fromMermaid(code);
     assert.deepStrictEqual(m.groups.map((g) => g.title), ['Técnico', 'Auxiliar']);
     assert(m.nodes.get('INICIO').group === m.groups[0].id && m.nodes.get('FIM').group === m.groups[1].id, 'Início com o 1º passo, Fim com o último');
+  });
+
+  // ---------------------------------------------------------------- pedido de 29/11 (madrugada): fidelidade
+  await t('N01 atividade obrigatória com "pode" (selecionar, digitar, avançar) não vira decisão', () => {
+    const r = gen(`Cadastro no portal\n\n1. Acesse o portal do cliente.\n2. O usuário pode selecionar o tipo de conta na lista.\n3. Você pode digitar o CPF no campo indicado.\n4. Clique em Avançar.\n5. Confirme os dados do cadastro.`);
+    universal(r);
+    assert(!r.nodes.some((n) => n.type === 'decision'), 'nenhum losango: ' + r.nodes.filter((n) => n.type === 'decision').map((n) => n.label));
+    assert(r.by(/^Selecionar tipo de conta/) && r.by(/^Digitar CPF/) && r.by(/^Clicar em Avançar|^Avançar/) && r.by(/^Confirmar dados/), 'atividades obrigatórias presentes: ' + r.nodes.map((n) => n.label));
+    assert.strictEqual(r.by(/^Digitar CPF/).type, 'io', 'digitar dado = entrada de dados');
+    assert(r.issues.some((i) => /"pode" descreve como executar o passo/.test(i.message)), 'análise explica por que "pode" não virou escolha');
+  });
+
+  await t('N02 escolha "Deseja…?" sem evidência (ex.: vinda da IA) é desfeita na validação final', () => {
+    const text = 'Abertura de conta\n1. O cliente preenche o formulário de abertura.\n2. O cliente envia os documentos.\n3. O banco analisa a proposta.';
+    const code = '%% tipo: raias\nflowchart TD\n  INICIO(["Início"])\n  D1{"Deseja preencher formulário?"}\n  P1[/"Preencher formulário de abertura"/]\n  P2["Enviar documentos"]\n  P3["Analisar proposta"]\n  FIM(["Fim"])\n  INICIO --> D1\n  D1 -->|Sim| P1\n  D1 -->|Não| P2\n  P1 --> P2\n  P2 --> P3\n  P3 --> FIM';
+    const m = fromMermaid(code), issues = [];
+    const pre = preRender(m, issues, { text });
+    assert(!m.nodes.has('D1') && m.edges.some((e) => e.from === 'INICIO' && e.to === 'P1'), 'escolha inventada removida; preencher é obrigatório');
+    assert(pre.criteria.find((c) => c.id === 18).fixed, 'critério 18 corrigido');
+    assert(issues.some((i) => /não é escolha no documento/.test(i.message)), 'registrado na análise');
+  });
+
+  await t('N03 opcional explícito ("(opcional)", "pode pular", "se necessário") vira escolha que reconverge', () => {
+    const r = gen(`Inscrição no curso\n\n1. O aluno preenche a ficha de inscrição.\n2. O aluno anexa o currículo (opcional).\n3. O aluno pode pular a carta de apresentação.\n4. Se necessário, o aluno solicita bolsa de estudos.\n5. A secretaria confirma a inscrição.`);
+    universal(r);
+    const ds = r.nodes.filter((n) => n.type === 'decision');
+    assert(ds.length >= 2, 'escolhas com evidência: ' + ds.map((n) => n.label));
+    const conf = r.by(/^Confirmar inscrição/);
+    for (const d of ds) for (const e of r.outs(d)) assert(r.reaches(r.m.nodes.get(e.to), conf), `ramo ${e.label} de "${d.label}" reconverge`);
+  });
+
+  await t('N04 verificação com caminhos diferentes → decisão "X está correto?" com Sim e Não', () => {
+    const r = gen(`Conferência de nota fiscal\n\n1. O analista recebe a nota fiscal.\n2. O analista confere os dados da nota.\n3. Se os dados estiverem corretos, o analista lança a nota no sistema.\n4. Caso contrário, o analista devolve a nota ao fornecedor.\n5. O analista arquiva a nota.`);
+    universal(r);
+    const conf = r.by(/^Conferir dados/), d = r.nodes.find((n) => n.type === 'decision');
+    assert(conf && conf.type === 'process', 'conferir = atividade');
+    assert(d && /corretos\?$/.test(d.label), 'pergunta no losango: ' + d?.label);
+    assert.deepStrictEqual(r.outs(d).map((e) => e.label).sort(), ['Não', 'Sim']);
+    assert(r.by(/^Devolver nota/), 'caminho Não preservado');
+  });
+
+  await t('N05 encerramento na voz passiva ("o pedido é cancelado") vira atividade antes do Fim', () => {
+    const r = gen(`Separação de pedido\n\n1. O operador recebe o pedido.\n2. O operador confere o estoque.\n3. Se houver estoque, o operador separa os itens. Caso contrário, o pedido é cancelado.\n4. O operador embala os itens.`);
+    universal(r);
+    const c = r.by(/^Cancelar pedido$/);
+    assert(c && r.outs(c).some((e) => e.to === r.end.id), '"Cancelar pedido" → Fim');
+  });
+
+  await t('N06 passo que parece metadado ("Marque o documento como confidencial") é preservado', () => {
+    const r = gen(`Classificação de documentos\n\n1. O analista recebe o documento.\n2. Marque o documento como confidencial.\n3. O analista envia o documento ao arquivo.\nUso interno\nPágina 1 de 1`);
+    universal(r);
+    assert(r.by(/^Marcar documento/), 'passo preservado: ' + r.nodes.map((n) => n.label));
+    assert(!r.nodes.some((n) => /^Uso interno|^Página/.test(n.label)), 'metadado de verdade removido');
+  });
+
+  await t('N07 passos equivalentes unidos ficam registrados na análise (nada some em silêncio)', () => {
+    const r = gen(`Instalar o aplicativo\n\n1. Acesse a loja de aplicativos do celular.\n2. Abra a Google Play Store (Android) ou a App Store (iPhone).\n3. Pesquise pelo aplicativo.\n4. Toque em Instalar.`);
+    universal(r);
+    const cov = r.functional.coverage.items.find((i) => /Google Play/.test(i.text));
+    assert(cov && cov.where !== 'ausente', 'passo unido aparece na cobertura com motivo: ' + JSON.stringify(cov));
+  });
+
+  await t('N08 rótulos: sem palavra cortada nem preposição solta no fim (correção automática)', () => {
+    const text = 'Processo\n1. Reúna os comprovantes da viagem.\n2. Insira o disco com a etiqueta voltada para cima.';
+    const code = '%% tipo: raias\nflowchart TD\n  INICIO(["Início"])\n  P1["Reún comprovantes"]\n  P2["Inserir disco com"]\n  FIM(["Fim"])\n  INICIO --> P1\n  P1 --> P2\n  P2 --> FIM';
+    const m = fromMermaid(code), issues = [];
+    const before = evaluate(m, { text }).find((c) => c.id === 7);
+    assert(!before.ok && /cortad/.test(before.detail), 'detectado: ' + before.detail);
+    preRender(m, issues, { text });
+    assert.deepStrictEqual([m.nodes.get('P1').label, m.nodes.get('P2').label], ['Reunir comprovantes', 'Inserir disco'], 'corrigido');
+  });
+
+  await t('N09 responsável inventado é apontado (raia que não está no documento)', () => {
+    const text = 'Pedido\n1. O cliente faz o pedido.\n2. O vendedor confirma o pedido.';
+    const code = '%% tipo: raias\nflowchart TD\n  subgraph R1["Cliente"]\n    INICIO(["Início"])\n    P1["Fazer pedido"]\n  end\n  subgraph R2["Diretoria"]\n    P2["Confirmar pedido"]\n    FIM(["Fim"])\n  end\n  INICIO --> P1\n  P1 --> P2\n  P2 --> FIM';
+    const c20 = evaluate(fromMermaid(code), { text }).find((c) => c.id === 20);
+    assert(!c20.ok && /Diretoria/.test(c20.detail) && !/Cliente/.test(c20.detail), JSON.stringify(c20));
+  });
+
+  await t('N10 sem responsáveis → resultado marcado como Funcional simplificado', () => {
+    const r = gen(`Troca de lâmpada\n\n1. Desligue o disjuntor.\n2. Retire a lâmpada queimada.\n3. Instale a lâmpada nova.\n4. Ligue o disjuntor.`);
+    universal(r);
+    assert(r.functional.simplified === true, 'simplificado');
+    assert(r.issues.some((i) => /simplificado/i.test(i.message)), 'análise diz que o formato foi simplificado');
+  });
+
+  await t('N11 retorno "passo N da Etapa M" e siglas preservadas ("CNPJ")', () => {
+    const r = gen(`Cadastro de fornecedor\n\nEtapa 1 - Solicitação\n1. O comprador acessa o portal.\n2. O comprador preenche os dados cadastrais do fornecedor.\n\nEtapa 2 - Análise\n1. O analista verifica se o CNPJ está ativo.\n2. O analista confere os documentos.\n3. Se os documentos estiverem corretos, o analista aprova o cadastro.\n4. Caso contrário, o comprador corrige o cadastro (volta ao passo 2 da Etapa 1).`);
+    universal(r);
+    const fix = r.by(/^Corrigir cadastro/), form = r.by(/^Preencher dados cadastrais/);
+    assert(fix && form && r.outs(fix).some((e) => e.to === form.id), 'Corrigir → passo 2 da Etapa 1: ' + r.outs(fix).map((e) => r.m.nodes.get(e.to).label));
+    assert(r.by(/CNPJ/) && !r.nodes.some((n) => /cNPJ/.test(n.label)), 'sigla com a caixa do documento: ' + r.by(/cnpj/i)?.label);
   });
 
   for (const [ok, name] of results) console.log(`${ok} ${name}`);

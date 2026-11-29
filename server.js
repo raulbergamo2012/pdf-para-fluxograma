@@ -206,7 +206,7 @@ async function apiGenerate(body) {
   const status = body.provider === 'regras' ? { provider: 'regras', model: '' } : await detectStatus(cfg);
   // camadas 3 e 4: todo código (Regras ou IA) passa pelo modelo estruturado e pela validação antes de ir à tela
   const done = (r) => {
-    const fin = finalize(r.code, { text, type, interpreted: !!(r.notes && r.notes.length), sources: r.sources, content: r.content, observations: r.observations });
+    const fin = finalize(r.code, { text, type, interpreted: !!(r.notes && r.notes.length), sources: r.sources, content: r.content, observations: r.observations, removed: cleaned.removed, notes: r.notes });
     const issues = [...(cleanNote ? [{ level: 'interpretação', message: cleanNote }] : []), ...(r.notes || []).map((m) => ({ level: 'interpretação', message: m })), ...fin.issues];
     return { ...r, code: fin.code, type, auto, autoReason: pick.reason, issues, structure: summary(fin.model), functional: fin.functional || null, notes: undefined, sources: undefined, content: undefined, observations: undefined, durationMs: Date.now() - started };
   };

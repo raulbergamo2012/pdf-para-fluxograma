@@ -16,6 +16,37 @@ Aplicação local que transforma documentações (PDFs do Confluence, manuais, p
 
 Não há `npm install`: o projeto não tem dependências, e o Mermaid e o pdf.js já estão em `public/vendor`. Tudo funciona sem internet.
 
+## Novidades da versão 4.0.9: fidelidade ao documento (sem decisões inventadas, nada removido em silêncio)
+
+**Decisões só com evidência no texto**
+- "Pode" sozinho não cria escolha: "O usuário pode selecionar…", "Você pode digitar…" ficam como atividades (o "pode"
+  diz como fazer o passo). Viram escolha só com marca de opcional ("opcional", "se desejar", "caso queira", "pode
+  pular", "se necessário", "se aplicável", "também pode") ou quando é a permissão de um participante ("os moradores
+  podem enviar sugestões" — registrado como interpretação). A análise explica cada caso.
+- A validação final desfaz qualquer "Deseja…?"/"Precisa…?" sem marca de opcional no documento (inclusive vindo da
+  IA): a atividade fica obrigatória e a correção é registrada.
+- Verificar/conferir/validar sem caminhos descritos = atividade; com resultados diferentes = losango.
+- Respostas como itens e retornos "volta ao passo N da Etapa M" são lidos; siglas mantêm a caixa ("CNPJ").
+
+**Nada some em silêncio** (`lib/coverage.js`)
+- Conferência de cobertura: cada instrução do documento fica com um destino — no fluxograma, na análise (com o
+  motivo) ou descartada (metadado, objetivo do documento, explicação). O que não puder ser posicionado com segurança
+  vai para os avisos com o texto original. A aba Análise mostra "Cobertura do documento".
+- Encerramentos na voz passiva ("o pedido é cancelado", "o atendimento é encerrado") viram atividade antes do Fim.
+- Passos equivalentes unidos ficam registrados com o texto original. Passos que parecem metadado ("Marque o
+  documento como confidencial") não são mais removidos pela limpeza.
+
+**Validação antes de desenhar: 20 critérios** (os 16 da 4.0.8 + decisões com evidência, nenhuma escolha opcional
+inventada, todas as atividades preservadas e nenhum responsável inventado). Rótulos: sem palavra cortada, sem
+preposição solta no fim, sigla com a caixa do documento.
+
+**Funcional simplificado**: sem responsáveis suficientes, o resultado aparece como "Fluxograma Funcional simplificado
+(por etapas, sem raias)" — não como funcional completo.
+
+**Testes**: `tests/regressao.js` com 26 testes (inclui os 12 casos do pedido: obrigatória que não vira decisão,
+opcional explícito, verificação sem/com bifurcação, 1/vários/nenhum responsável, retorno, entrada de dados, etapas
+semelhantes, cabeçalho/rodapé e várias fases).
+
 ## Novidades da versão 4.0.8: Funcional profissional (raias reais, símbolos, textos curtos e validação antes de desenhar)
 
 **Raias = responsáveis reais** (`lib/pipeline.js` → `realLanes`)

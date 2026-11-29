@@ -118,7 +118,9 @@ const TYPES = {
   decisao: { name: 'Decisão', full: 'Fluxograma de Tomada de Decisão' },
 };
 /** nome exibido: no Automático, o Decisão sem perguntas acrescentadas é o fluxograma ramificado por etapas */
-const typeFull = (it) => (it?.auto && itemType(it) === 'decisao' ? 'Fluxograma ramificado por etapas' : TYPES[itemType(it)].full);
+// Funcional sem raias (documento sem responsáveis suficientes): não é apresentado como funcional completo
+const typeFull = (it) => (it?.auto && itemType(it) === 'decisao' ? 'Fluxograma ramificado por etapas'
+  : itemType(it) === 'raias' && it?.code && !laneInfo(it.code).lanes.length ? 'Fluxograma Funcional simplificado (por etapas, sem raias)' : TYPES[itemType(it)].full);
 const itemType = (it) => (TYPES[it?.type] ? it.type : codeType(it?.code) || 'decisao');
 
 // "auto": o gerador escolhe o layout pela estrutura do documento (vertical, raias ou ramificado por etapas)
@@ -411,7 +413,7 @@ async function generateAndValidate(src, mermaidReady, forceProvider, type = pref
   return {
     id: uid(), title: src.title, code, warning, provider, model, type: res.type || type,
     auto: !!res.auto, autoReason: res.autoReason || '', issues: res.issues || [], structure: res.structure || null, goal: res.goal || '',
-    functional: res.functional ? { checks: res.functional.checks || [], prerender: res.functional.prerender || [], content: (res.functional.content || []).map((c) => c.category),
+    functional: res.functional ? { checks: res.functional.checks || [], prerender: res.functional.prerender || [], coverage: res.functional.coverage || null, simplified: !!res.functional.simplified, content: (res.functional.content || []).map((c) => c.category),
       // como cada decisão foi entendida: quem decide, o que o "Sim" significa e para onde vai cada resposta
       decisions: (res.functional.activities || []).filter((a) => a.type === 'decision').map((a) => ({ label: a.label, lane: a.lane, kind: a.decision_kind || '',
         state: a.condition?.state || 'neutro', outcomes: (a.outcomes || []).map((o) => ({ answer: o.answer, kind: o.kind, to: String(o.to_label || '').replace(/<br\/>.*/, '') })) })) } : null,
@@ -944,9 +946,20 @@ function functionalChecksHtml(item) {
       <ul class="checks">${f.checks.map((c) => `<li class="${c.ok ? 'ok' : 'bad'}"><span class="ic">${c.ok ? '✓' : '!'}</span><span>${esc(c.label)}${c.detail ? `<small>${esc(c.detail)}</small>` : ''}</span><span class="pen"></span></li>`).join('')}</ul>
       ${(f.prerender || []).length ? `<p style="margin:12px 0 4px;font-weight:600;font-size:13px">Validação antes de desenhar (${f.prerender.filter((c) => c.ok).length}/${f.prerender.length})</p>
       <ul class="checks">${f.prerender.map((c) => `<li class="${c.ok ? 'ok' : 'bad'}"><span class="ic">${c.ok ? '✓' : '!'}</span><span>${esc(c.label)}${c.fixed ? '<small>corrigido automaticamente</small>' : c.detail ? `<small>${esc(c.detail)}</small>` : ''}</span><span class="pen"></span></li>`).join('')}</ul>` : ''}
+      ${coverageHtml(f.coverage)}
       ${(f.decisions || []).length ? `<p style="margin:12px 0 4px;font-weight:600;font-size:13px">Decisões interpretadas</p>
       <ul class="dec-sem" style="margin:0;padding-left:18px;font-size:13px;line-height:1.5">${f.decisions.map((d) => `<li><b>${esc(d.label)}</b> <span class="muted">(${esc(d.kind === 'automatizada' ? 'decisão automática' : d.kind === 'humana' ? 'decisão humana' : 'decisão')}${d.lane ? ' · ' + esc(d.lane) : ''})</span><br>${d.outcomes.map((o) => `${esc(o.answer || '—')} = ${esc(o.kind)} → ${esc(o.to)}`).join(' · ')}</li>`).join('')}</ul>` : ''}
     </details>`;
+}
+// conferência de cobertura: cada instrução do documento no fluxo, na análise ou descartada — sempre com o motivo
+function coverageHtml(cov) {
+  if (!cov?.items?.length) return '';
+  const c = cov.counts || {};
+  const out = cov.items.filter((i) => i.where !== 'fluxo');
+  const label = { 'análise': 'Na análise', descartado: 'Descartada', ausente: 'Fora do fluxo' };
+  return `<p style="margin:12px 0 4px;font-weight:600;font-size:13px">Cobertura do documento</p>
+      <p class="muted" style="margin:0 0 6px;font-size:13px">${cov.items.length} instruções lidas: ${c.fluxo || 0} no fluxograma${c['análise'] ? ` · ${c['análise']} na análise` : ''}${c.descartado ? ` · ${c.descartado} descartada(s) com motivo` : ''}${c.ausente ? ` · <b>${c.ausente} fora do fluxo (registradas nos avisos)</b>` : ''}.</p>
+      ${out.length ? `<ul class="cov-list" style="margin:0;padding-left:18px;font-size:13px;line-height:1.5">${out.map((i) => `<li><b>${esc(label[i.where] || i.where)}:</b> ${esc(i.text)} <span class="muted">— ${esc(i.reason)}</span></li>`).join('')}</ul>` : ''}`;
 }
 function bindLanesCard(item) {
   const card = $('#lanesCard');

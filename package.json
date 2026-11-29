@@ -1,6 +1,6 @@
 {
   "name": "fluxograma-pdf",
-  "version": "4.0.8",
+  "version": "4.0.9",
   "description": "Gerador Inteligente de Fluxogramas (Mermaid) a partir de PDFs — roda localmente",
   "main": "server.js",
   "scripts": {
