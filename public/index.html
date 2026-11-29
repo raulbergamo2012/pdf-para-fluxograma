@@ -48,7 +48,7 @@
       </span>
       <span class="brand-text">
         <strong>PDF para Fluxograma</strong>
-        <small id="brandSub">Processamento local</small>
+        <small><span id="brandSub">Processamento local</span> · <b id="verBadge" title="Versão do gerador em uso">v—</b></small>
       </span>
     </a>
     <span class="spacer"></span>
@@ -130,6 +130,8 @@
           <h1 id="resultTitle" class="result-title" title="Clique para renomear"></h1>
           <p id="resultSummary" class="result-sub"></p>
           <p id="validationNote" class="validation-note" hidden></p>
+          <p id="genStamp" class="gen-stamp"></p>
+          <div id="staleNote" class="stale-note" hidden></div>
         </div>
         <div class="result-actions">
           <div class="quality" id="qualityBadge" title="Nota calculada pelas verificações da aba Análise">
@@ -137,6 +139,10 @@
             <span class="q-text"><small>Qualidade</small><b id="qualityGrade">—</b></span>
             <strong id="qualityScore">—</strong>
           </div>
+          <button class="btn-outline" id="btnReanalyze" title="Analisa o documento de novo com a versão atual do gerador (nada é reaproveitado)">
+            <svg viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg>
+            Nova análise
+          </button>
           <button class="btn-outline" id="btnBack">
             <svg viewBox="0 0 24 24"><path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V20h5v-6h4v6h5V9.5"/></svg>
             Voltar ao Início

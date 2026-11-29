@@ -16,6 +16,45 @@ Aplicação local que transforma documentações (PDFs do Confluence, manuais, p
 
 Não há `npm install`: o projeto não tem dependências, e o Mermaid e o pdf.js já estão em `public/vendor`. Tudo funciona sem internet.
 
+## Novidades da versão 4.1.0: o resultado sempre vem da versão atual (motor recarregável, versões e reanálise)
+
+**Por que um PDF podia sair igual depois de atualizar:** o servidor (janela preta) carrega as regras `lib/*.js` e o
+prompt **uma vez**, quando abre. Se os arquivos eram atualizados com a janela aberta, a tela nova conversava com o
+motor antigo na memória — e o mesmo PDF gerava exatamente o mesmo resultado. Agora:
+
+- **Motor recarregável:** a cada pedido o servidor confere se `lib/` mudou no disco e recarrega regras e prompt na
+  hora (aparece "↻ Motor recarregado" na janela preta). Se o próprio `server.js` mudou, a tela mostra um aviso
+  vermelho pedindo para fechar a janela preta e abrir o `INICIAR.bat` de novo.
+- **Versão visível:** selo **v4.1.0** no cabeçalho; embaixo do título de cada resultado, "Gerado com a versão … ·
+  esquema … · motor … · geração …"; na aba Análise, "Versão do gerador", "Prompt" e "Gerador".
+- **Console:** o navegador (F12 → Console) e a janela preta registram, a cada geração, a versão, o esquema, a
+  impressão digital do motor, o gerador (Regras ou IA + modelo) e o prompt usado.
+- **Cache do navegador:** `index.html` e todos os módulos JS saem com `?v=<versão>-<assinatura>` e sem cache; a
+  página avisa se ela própria for de uma versão diferente da do gerador.
+- **Esquema dos fluxogramas (5):** cada resultado guarda a versão que o gerou e o texto do documento. Ao abrir um
+  item de esquema antigo, ele é **reanalisado automaticamente** (se o texto estiver guardado e não houver desenho
+  feito à mão) ou mostra um aviso "Resultado gerado por uma versão anterior" com o botão para reanalisar/enviar de novo.
+  Itens antigos aparecem como "versão antiga" no histórico.
+- **Nova análise:** botão no topo do resultado (e "Nova análise do documento" na aba Análise) — analisa o documento
+  de novo com a versão atual; nada é reaproveitado. Cada geração tem um identificador próprio.
+- **Obrigação = atividade:** "É necessário informar…", "É obrigatório anexar…", "Deve-se registrar…" são passos
+  obrigatórios (antes eram descartados como explicação).
+- **Prompt da IA:** as regras comuns a todos os tipos não mandam mais criar losango para "verifique se" sem caminhos
+  descritos, nem caixas "Caminho não descrito" no Funcional; "Deseja…?" só com marca de opcional.
+- **Teste de ponta a ponta** (`tests/e2e_api.js`, em `npm test`): sobe o servidor real e falha se uma atividade
+  obrigatória virar pergunta opcional; também prova que uma mudança em `lib/` vale sem reiniciar.
+
+### Passo a passo para gerar um resultado totalmente novo
+1. Feche **todas** as janelas pretas do app (e abas antigas do navegador com o app).
+2. Dê dois cliques no `INICIAR.bat` desta pasta. A janela preta deve mostrar `versão 4.1.0` e a pasta correta.
+3. No navegador, confira o selo **v4.1.0** no cabeçalho (ao lado de "Processamento local"). Se aparecer uma faixa
+   vermelha no topo, clique em **Recarregar**.
+4. Envie o PDF de novo (não abra o item antigo do histórico). Embaixo do título deve aparecer
+   "Gerado com a versão 4.1.0 · esquema 5 · …".
+5. Para refazer um item que já está no histórico: abra-o e clique em **Nova análise** (itens sem o texto guardado
+   pedem o PDF de novo).
+6. Opcional: F12 → Console mostra `[Fluxograma] geração … · versão 4.1.0 · esquema 5 · motor …` com o gerador e o prompt.
+
 ## Novidades da versão 4.0.9: fidelidade ao documento (sem decisões inventadas, nada removido em silêncio)
 
 **Decisões só com evidência no texto**

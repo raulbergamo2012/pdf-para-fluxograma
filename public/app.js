@@ -27,6 +27,7 @@ const state = {
   zoom: 1,
   renderSeq: 0,
   lastSource: null,     // { text, title, ... } para "Gerar novamente"
+  engine: null,         // versão do gerador no servidor (/api/version): app, schema, build
   status: null,
   config: null,
   busy: false,
@@ -389,7 +390,13 @@ async function generateAndValidate(src, mermaidReady, forceProvider, type = pref
   const st = state.status;
   const engine = st ? (st.provider === 'regras' ? 'modo Regras' : `${MODE_NAMES[st.provider]} · ${st.model}`) : '';
   setStep('ai', `${src.words.toLocaleString('pt-BR')} palavras · ${engine}`);
-  const res = await api('/api/generate', { text: src.text, title: src.title, provider: forceProvider, type });
+  // cada envio é uma análise NOVA (o servidor não guarda resultados; o identificador prova que não houve reuso)
+  const res = await api('/api/generate', { text: src.text, title: src.title, provider: forceProvider, type, nonce: uid() });
+  if (res.engine) {
+    state.engine = { ...(state.engine || {}), ...res.engine };
+    console.info(`[Fluxograma] geração ${res.engine.genId} · versão ${res.engine.app} · esquema ${res.engine.schema} · motor ${res.engine.build}\n  tipo: ${res.engine.type}\n  gerador: ${res.engine.generator}\n  prompt: ${res.engine.prompt}`);
+    checkVersions(res.engine);
+  }
   let { code, provider, model } = res;
   let warning = res.warning || '';
 
@@ -406,7 +413,7 @@ async function generateAndValidate(src, mermaidReady, forceProvider, type = pref
   if (!ok.valid) {
     setStep('check', 'Usando o modo Regras como segurança');
     const fb = await api('/api/generate', { text: src.text, title: src.title, provider: 'regras', type });
-    code = fb.code; provider = 'regras'; model = ''; res.issues = fb.issues; res.structure = fb.structure;
+    code = fb.code; provider = 'regras'; model = ''; res.issues = fb.issues; res.structure = fb.structure; res.engine = fb.engine; res.functional = fb.functional;
     warning = 'A IA gerou um código inválido; foi usado o modo Regras. Você pode tentar "Gerar novamente" na aba Análise.';
   }
   setStep('done');
@@ -419,6 +426,9 @@ async function generateAndValidate(src, mermaidReady, forceProvider, type = pref
         state: a.condition?.state || 'neutro', outcomes: (a.outcomes || []).map((o) => ({ answer: o.answer, kind: o.kind, to: String(o.to_label || '').replace(/<br\/>.*/, '') })) })) } : null,
     sourceType: src.sourceType, sourceName: src.sourceName, pages: src.pages, words: src.words,
     durationMs: res.durationMs, createdAt: Date.now(), pinned: false,
+    // versão que gerou este resultado (itens de esquema antigo são reanalisados) e o texto, para reanalisar sem novo upload
+    engine: res.engine || null, schema: res.engine?.schema || 0,
+    sourceText: src.text.length <= 400000 ? src.text : '',
   };
 }
 
@@ -461,11 +471,82 @@ async function openItem(item) {
   setTab('visual', true);
   await renderDiagram(true);
   renderHistory();
+  staleCheck(item);
+}
+
+// ---------------------------------------------------------------- versão do gerador: resultados antigos são refeitos
+const PAGE_VERSION = document.querySelector('meta[name="app-version"]')?.content || '';
+/** esquema do item é anterior ao do gerador atual? (itens sem esquema vêm de versões antigas) */
+const isStale = (item) => !!state.engine?.schema && (item.schema || 0) < state.engine.schema;
+async function staleCheck(item) {
+  const box = $('#staleNote');
+  box.hidden = true;
+  if (!state.engine) { try { state.engine = (await api('/api/version')).engine; } catch { return; } }
+  if (!isStale(item) || state.current !== item) return;
+  const from = item.engine?.app ? `versão ${item.engine.app}` : 'uma versão anterior à 4.1.0';
+  const manual = manualVisual();
+  if (item.sourceText && !manual && !item.reanalyzing) {
+    // reanálise automática: o texto do documento está guardado e não há desenho feito à mão a perder
+    console.info(`[Fluxograma] "${item.title}" foi gerado por ${from} (esquema ${item.schema || 0}); reanalisando com a versão ${state.engine.app} (esquema ${state.engine.schema}).`);
+    toast(`Este fluxograma era da ${from}: reanalisando com a versão ${state.engine.app}…`, 4500);
+    await reanalyze(item, { auto: true });
+    return;
+  }
+  box.innerHTML = `<b>Resultado gerado por ${esc(from)}</b> — as regras atuais (versão ${esc(state.engine.app)}) não foram aplicadas a ele.
+    ${item.sourceText ? (manual ? 'Ele tem edições feitas à mão; a nova análise substitui o desenho.' : '') : 'O texto do documento não foi guardado por essa versão: envie o PDF de novo.'}
+    <button class="btn-outline sm" id="btnStale">${item.sourceText ? 'Reanalisar agora' : 'Enviar o PDF de novo'}</button>`;
+  box.hidden = false;
+  // a nota de qualidade de um resultado antigo não vale para as regras atuais
+  $('#qualityGrade').textContent = 'Versão antiga'; $('#qualityScore').textContent = '—';
+  $('#btnStale').onclick = () => reanalyze(item);
+}
+/** nova análise do documento com o gerador atual (nada é reaproveitado do resultado anterior) */
+async function reanalyze(item = state.current, { auto = false } = {}) {
+  const text = item?.sourceText || (state.lastSource && (state.lastSource.title === item?.title || state.lastSource.sourceName === item?.sourceName) ? state.lastSource.text : '');
+  if (!text) {
+    // sem o texto guardado: um novo upload gera um item NOVO (o antigo continua no histórico, marcado como antigo)
+    toast('Selecione o PDF de novo para uma análise nova.', 4000);
+    showHome(); $('#fileInput').click();
+    return;
+  }
+  if (!auto && manualVisual() && !confirm('A nova análise substitui o desenho editado à mão. Continuar?')) return;
+  item.reanalyzing = true;
+  showHome(); setBusy(true);
+  try {
+    const src = { text, title: item.title, pages: item.pages, sourceType: item.sourceType, sourceName: item.sourceName, words: text.split(/\s+/).filter(Boolean).length };
+    const fresh = await generateAndValidate(src, loadMermaid(), undefined, item.auto ? 'auto' : itemType(item));
+    const before = item.code;
+    delete item.visual; delete item.visualAuto;
+    Object.assign(item, { ...fresh, id: item.id, title: item.title, pinned: item.pinned, createdAt: item.createdAt, reanalyzedAt: Date.now(), visual: null });
+    delete item.reanalyzing;
+    updateItem(item.id, item);
+    console.info(`[Fluxograma] nova análise de "${item.title}": ${before === item.code ? 'código igual ao anterior' : 'código diferente do anterior'} (geração ${fresh.engine?.genId || '?'}).`);
+    await openItem(item);
+    toast(auto ? `Reanalisado com a versão ${fresh.engine?.app || ''}.` : 'Nova análise concluída.');
+  } catch (e) {
+    delete item.reanalyzing;
+    toast('⚠️ ' + e.message, 6000);
+    await openItem(item);
+  } finally { setBusy(false); }
+}
+/** a página aberta ou a janela do servidor são de outra versão? → aviso fixo no topo */
+function checkVersions(eng) {
+  let msg = '';
+  if (eng.serverStale) msg = `A janela do servidor é da versão ${eng.serverVersion}, mas os arquivos são da ${eng.app}. Feche a janela preta e abra o INICIAR.bat de novo.`;
+  else if (PAGE_VERSION && eng.app && PAGE_VERSION !== eng.app) msg = `Esta página é da versão ${PAGE_VERSION} e o gerador é da ${eng.app}. Recarregue a página para usar a versão nova.`;
+  let bar = $('#appBanner');
+  if (!msg) { bar?.remove(); return; }
+  if (!bar) { bar = document.createElement('div'); bar.id = 'appBanner'; bar.className = 'app-banner'; document.body.prepend(bar); }
+  bar.innerHTML = `${esc(msg)} <button class="btn-outline sm" onclick="location.reload()">Recarregar</button>`;
 }
 
 function renderHeader() {
   const item = state.current, a = state.view.analysis;
   $('#resultTitle').textContent = item.title;
+  const e = item.engine;
+  $('#genStamp').innerHTML = e
+    ? `Gerado com a versão <b>${esc(e.app)}</b> · esquema ${e.schema} · motor <code>${esc(e.build)}</code> · ${esc(item.provider === 'regras' ? 'modo Regras' : 'IA ' + (item.model || item.provider))} · ${new Date(e.generatedAt || item.createdAt).toLocaleString('pt-BR')} · geração <code>${esc(e.genId || '')}</code>`
+    : 'Gerado por uma versão anterior à 4.1.0 (sem identificação do gerador).';
   $('#resultSummary').innerHTML = `<span class="type-tag">${esc(typeFull(item))}</span>${item.auto ? ` <span class="type-tag auto" title="${esc(item.autoReason || '')}">escolhido automaticamente</span>` : ''} construído a partir de ${a.instructions} instrução(ões) do documento.`;
   // validação: erro grave aparece em destaque (o diagrama não é apresentado como validado); avisos ficam na Análise
   const issues = allIssues(item);
@@ -875,17 +956,20 @@ function renderAnalysis() {
         <dt>Páginas</dt><dd>${item.pages ?? '—'}</dd>
         <dt>Palavras lidas</dt><dd>${item.words ? item.words.toLocaleString('pt-BR') : '—'}</dd>
         <dt>Motor</dt><dd>${esc(engine)}</dd>
+        <dt>Versão do gerador</dt><dd>${item.engine ? `${esc(item.engine.app)} · esquema ${item.engine.schema} · motor <code>${esc(item.engine.build)}</code>` : 'anterior à 4.1.0'}</dd>
+        <dt>Prompt</dt><dd>${esc(item.engine?.prompt || (item.provider === 'regras' ? 'nenhum (modo Regras)' : '—'))}</dd>
+        <dt>Gerador</dt><dd class="muted">${esc(item.engine?.generator || '—')}</dd>
         ${item.warning ? `<dt>Observação</dt><dd class="muted">${esc(item.warning)}</dd>` : ''}
         <dt>Tempo de geração</dt><dd>${item.durationMs ? (item.durationMs / 1000).toFixed(1).replace('.', ',') + ' s' : '—'}</dd>
         <dt>Nível resumido</dt><dd>${state.view.merged ? `${plural(state.view.merged, 'etapa agrupada', 'etapas agrupadas')} em sequências lineares` : 'igual ao completo'}</dd>
         <dt>Criado em</dt><dd>${new Date(item.createdAt).toLocaleString('pt-BR')}</dd>
       </dl>
       <div class="a-actions">
-        <button class="btn-outline sm" id="btnRegen">↻ Gerar novamente</button>
+        <button class="btn-outline sm" id="btnRegen">↻ Nova análise do documento</button>
         ${item.provider === 'regras' ? '<button class="btn-outline sm" data-open-settings>Conectar uma IA</button>' : ''}
       </div>
     </div>`;
-  $('#btnRegen').onclick = regenerate;
+  $('#btnRegen').onclick = () => reanalyze(item);
   if (itemType(item) === 'raias') bindLanesCard(item);
 }
 
@@ -1006,27 +1090,8 @@ function bindLanesCard(item) {
   };
 }
 
-async function regenerate() {
-  const src = state.lastSource;
-  if (!src || src.title !== state.current?.title && src.sourceName !== state.current?.sourceName) {
-    toast('Para gerar novamente, envie o documento outra vez (o texto original não fica guardado no histórico).', 5500);
-    return;
-  }
-  const item = state.current;
-  showHome();
-  setBusy(true);
-  try {
-    const fresh = await generateAndValidate(src, loadMermaid(), undefined, item.auto ? 'auto' : itemType(item));
-    delete item.visual;
-    Object.assign(item, { visual: null, code: fresh.code, warning: fresh.warning, provider: fresh.provider, model: fresh.model, durationMs: fresh.durationMs,
-      type: fresh.type, auto: fresh.auto, autoReason: fresh.autoReason, issues: fresh.issues, structure: fresh.structure, goal: fresh.goal, functional: fresh.functional });
-    updateItem(item.id, item);
-    await openItem(item);
-  } catch (e) {
-    toast('⚠️ ' + e.message, 6000);
-    await openItem(item);
-  } finally { setBusy(false); }
-}
+/** "Gerar novamente" (compatibilidade): é a nova análise do documento */
+const regenerate = () => reanalyze(state.current);
 
 // ================================================================ exportação
 function svgString(el) {
@@ -1184,7 +1249,7 @@ function historyRow(it) {
   row.innerHTML = `
     <button class="h-main" title="${esc(it.title)}">
       <span class="h-title">${esc(it.title)}<span class="h-type">${esc(TYPES[itemType(it)].name)}</span></span>
-      <span class="h-meta">${esc(SOURCE_LABEL[it.sourceType] || 'PDF local')} · ${fmtDate(it.createdAt)}</span>
+      <span class="h-meta">${esc(SOURCE_LABEL[it.sourceType] || 'PDF local')} · ${fmtDate(it.createdAt)} · ${it.engine?.app ? 'v' + esc(it.engine.app) : '<b title="Gerado por uma versão antiga do gerador: será reanalisado ao abrir (ou envie o PDF de novo)">versão antiga</b>'}</span>
     </button>
     <span class="h-actions">
       <button class="pin" title="${it.pinned ? 'Desafixar' : 'Fixar'}" aria-label="${it.pinned ? 'Desafixar' : 'Fixar'}">${ICONS.pin}</button>
@@ -1377,9 +1442,17 @@ function init() {
   // versão do app (⚙️ Configurações e dica no logotipo): confirma que a versão aberta é a nova
   api('/api/version').then((v) => {
     const txt = `versão ${v.version}${v.build ? ' · ' + v.build.split('-').reverse().join('/') : ''}`;
-    $('#appVersion').textContent = txt;
+    $('#appVersion').textContent = txt + (v.engine ? ` · esquema ${v.engine.schema} · motor ${v.engine.build}` : '');
     $('#brandHome').title = 'PDF para Fluxograma · ' + txt;
+    $('#verBadge').textContent = 'v' + (v.engine?.app || v.version);
+    if (v.engine) {
+      state.engine = v.engine;
+      console.info(`[Fluxograma] página ${PAGE_VERSION || '?'} · gerador ${v.engine.app} · esquema ${v.engine.schema} · motor ${v.engine.build} · pasta ${v.dir}`);
+      checkVersions(v.engine);
+      if (state.current) staleCheck(state.current);
+    }
   }).catch(() => {});
+  $('#btnReanalyze').onclick = () => reanalyze(state.current);
   // envio de arquivo
   const dz = $('#dropzone');
   const pick = () => { if (!state.busy) $('#fileInput').click(); };

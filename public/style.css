@@ -581,3 +581,12 @@ body.on-home .topbar .sq-btn { background: rgba(255, 255, 255, .72); -webkit-bac
 .lane-acts td { padding: 5px 6px; border-top: 1px solid var(--border); vertical-align: middle; }
 .lane-acts td:last-child { white-space: nowrap; width: 1%; }
 .lane-acts .new-lane { margin-left: 6px; width: 160px; }
+
+/* versão do gerador (v4.1.0): selo no cabeçalho, carimbo da geração e aviso de resultado de versão antiga */
+#verBadge { font-weight: 700; color: var(--accent, #1f6f78); }
+.gen-stamp { margin: 6px 0 0; font-size: 12px; color: #6b7a8c; }
+.gen-stamp code { font-size: 11.5px; background: #eef3f6; padding: 1px 5px; border-radius: 4px; }
+.stale-note { margin-top: 10px; padding: 10px 12px; border-radius: 10px; background: #fff7e6; border: 1px solid #f0c36d; color: #6b4e16; font-size: 13.5px; line-height: 1.45; }
+.stale-note button { margin-left: 8px; }
+.app-banner { position: sticky; top: 0; z-index: 50; padding: 10px 16px; background: #fdecea; border-bottom: 1px solid #f5b5ad; color: #7a1f14; font-size: 14px; text-align: center; }
+.app-banner button { margin-left: 10px; }

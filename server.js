@@ -13,13 +13,39 @@ const fs = require('fs');
 const path = require('path');
 const { exec } = require('child_process');
 
-const { detectStatus, probeOllama, generateWithAI, repairWithAI } = require('./lib/ai');
-const { sanitizeMermaid } = require('./lib/sanitize');
-const { stripMeta, removedSummary } = require('./lib/docclean');
-const { heuristicMermaid, TYPES } = require('./lib/heuristic');
-const { mergeAlternativeSteps } = require('./lib/coherence');
-const { fixLanes } = require('./lib/lanes');
-const { chooseType, finalize, summary } = require('./lib/pipeline');
+/*
+ * MOTOR RECARREGÁVEL: as regras (lib/*.js) e o prompt são recarregados do disco sempre que mudam — antes, o Node
+ * guardava na memória o código de quando a janela foi aberta, e um PDF gerado depois de atualizar os arquivos saía
+ * IGUAL ao anterior (a tela era nova, o motor era o antigo). Cada resposta informa a versão, o esquema, a impressão
+ * digital do motor e o prompt usados.
+ */
+let detectStatus, probeOllama, generateWithAI, repairWithAI, sanitizeMermaid, stripMeta, removedSummary,
+  heuristicMermaid, TYPES, mergeAlternativeSteps, fixLanes, chooseType, finalize, summary, buildSystemPrompt, V;
+let ENGINE = { stamp: '', build: '', loadedAt: 0, reloads: -1 };
+function refreshEngine() {
+  const LIB = path.join(__dirname, 'lib');
+  const stamp = require('./lib/version').libStamp();
+  if (stamp === ENGINE.stamp) return ENGINE;
+  for (const k of Object.keys(require.cache)) if (k.startsWith(LIB + path.sep)) delete require.cache[k];
+  ({ detectStatus, probeOllama, generateWithAI, repairWithAI } = require('./lib/ai'));
+  ({ sanitizeMermaid } = require('./lib/sanitize'));
+  ({ stripMeta, removedSummary } = require('./lib/docclean'));
+  ({ heuristicMermaid, TYPES } = require('./lib/heuristic'));
+  ({ mergeAlternativeSteps } = require('./lib/coherence'));
+  ({ fixLanes } = require('./lib/lanes'));
+  ({ chooseType, finalize, summary } = require('./lib/pipeline'));
+  ({ buildSystemPrompt } = require('./lib/prompt'));
+  V = require('./lib/version');
+  ENGINE = { stamp, build: V.engineBuild(), loadedAt: Date.now(), reloads: ENGINE.reloads + 1 };
+  if (ENGINE.reloads > 0) console.log(`  ↻ Motor recarregado do disco (lib/ mudou): versão ${V.appVersion()} · esquema ${V.SCHEMA_VERSION} · motor ${ENGINE.build}`);
+  return ENGINE;
+}
+refreshEngine();
+/** o que identifica o gerador usado num resultado (vai na resposta da API e no console) */
+function engineInfo(extra = {}) {
+  refreshEngine();
+  return { app: V.appVersion(), schema: V.SCHEMA_VERSION, build: ENGINE.build, serverVersion: VERSION, serverStale: V.appVersion() !== VERSION, ...extra };
+}
 
 const ROOT = __dirname;
 const PUBLIC = path.join(ROOT, 'public');
@@ -158,6 +184,16 @@ function readBody(req, limit = 80 * 1024 * 1024) {
   });
 }
 
+/**
+ * Invalidação do cache do navegador: index.html e todos os módulos JS saem com "?v=<assinatura>" nas importações.
+ * A assinatura muda sempre que um arquivo de public/ muda (nome + tamanho + data), então o navegador nunca mistura
+ * um app.js novo com um módulo antigo guardado. Tudo também sai com "cache-control: no-store".
+ */
+function publicStamp() {
+  const h = require('crypto').createHash('sha256');
+  for (const f of fs.readdirSync(PUBLIC).filter((x) => /\.(m?js|css|html)$/.test(x)).sort()) { const st = fs.statSync(path.join(PUBLIC, f)); h.update(`${f}:${st.size}:${st.mtimeMs}`); }
+  return h.digest('hex').slice(0, 10);
+}
 function serveStatic(req, res) {
   let rel = decodeURIComponent(new URL(req.url, 'http://x').pathname);
   if (rel === '/') rel = '/index.html';
@@ -165,7 +201,16 @@ function serveStatic(req, res) {
   if (!file.startsWith(PUBLIC)) return send(res, 403, { error: 'Proibido' });
   fs.readFile(file, (err, data) => {
     if (err) return send(res, 404, { error: 'Não encontrado' });
-    send(res, 200, data, MIME[path.extname(file)] || 'application/octet-stream');
+    const ext = path.extname(file);
+    if ((ext === '.html' || ext === '.js' || ext === '.mjs') && !file.startsWith(VENDOR)) {
+      const v = `${engineInfo().app}-${publicStamp()}`;
+      let t = data.toString('utf8');
+      if (ext === '.html') t = t.replace(/(src|href)="((?!https?:|vendor\/)[\w./-]+\.(?:m?js|css))"/g, `$1="$2?v=${v}"`)
+        .replace('</head>', `<meta name="app-version" content="${engineInfo().app}"><meta name="asset-version" content="${v}"></head>`);
+      else t = t.replace(/(from\s+|import\s*\(\s*)(['"])(\.\.?\/[\w./-]+\.m?js)\2/g, `$1$2$3?v=${v}$2`);
+      return send(res, 200, t, MIME[ext]);
+    }
+    send(res, 200, data, MIME[ext] || 'application/octet-stream');
   });
 }
 
@@ -205,10 +250,18 @@ async function apiGenerate(body) {
 
   const status = body.provider === 'regras' ? { provider: 'regras', model: '' } : await detectStatus(cfg);
   // camadas 3 e 4: todo código (Regras ou IA) passa pelo modelo estruturado e pela validação antes de ir à tela
+  const genId = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
   const done = (r) => {
     const fin = finalize(r.code, { text, type, interpreted: !!(r.notes && r.notes.length), sources: r.sources, content: r.content, observations: r.observations, removed: cleaned.removed, notes: r.notes });
     const issues = [...(cleanNote ? [{ level: 'interpretação', message: cleanNote }] : []), ...(r.notes || []).map((m) => ({ level: 'interpretação', message: m })), ...fin.issues];
-    return { ...r, code: fin.code, type, auto, autoReason: pick.reason, issues, structure: summary(fin.model), functional: fin.functional || null, notes: undefined, sources: undefined, content: undefined, observations: undefined, durationMs: Date.now() - started };
+    const aiType = pick.natural && type === 'decisao' ? 'ramificado' : type;
+    const engine = engineInfo({
+      generator: r.provider === 'regras' ? 'regras (lib/heuristic.js → lib/pipeline.js finalize → lib/prerender.js)' : `IA ${r.provider}${r.model ? ' · ' + r.model : ''} (lib/ai.js → lib/pipeline.js finalize → lib/prerender.js)`,
+      prompt: r.provider === 'regras' ? 'nenhum (modo Regras)' : V.promptId(aiType, buildSystemPrompt(direction, aiType)),
+      type, genId, generatedAt: new Date().toISOString(),
+    });
+    console.log(`  ▸ Gerado [${genId}] tipo=${type} · gerador=${r.provider}${r.model ? '/' + r.model : ''} · prompt=${engine.prompt} · versão ${engine.app} · esquema ${engine.schema} · motor ${engine.build}${engine.serverStale ? ' · ATENÇÃO: janela do servidor é da versão ' + VERSION + ' (feche e abra o INICIAR.bat)' : ''}`);
+    return { ...r, code: fin.code, type, auto, autoReason: pick.reason, issues, structure: summary(fin.model), functional: fin.functional || null, engine, notes: undefined, sources: undefined, content: undefined, observations: undefined, durationMs: Date.now() - started };
   };
   const viaRegras = (warning) => {
     const report = {};
@@ -299,7 +352,7 @@ async function apiFetchUrl(body) {
 const ROUTES = {
   'GET /api/config': async () => publicConfig(loadConfig()),
   'GET /api/status': async () => detectStatus(loadConfig()),
-  'GET /api/version': async () => ({ app: 'fluxograma-pdf', version: VERSION, build: BUILD, dir: APP_DIR }),
+  'GET /api/version': async () => ({ app: 'fluxograma-pdf', version: VERSION, build: BUILD, dir: APP_DIR, engine: engineInfo() }),
   // uma versão nova pede para esta (antiga) sair da porta; o servidor só aceita conexões deste computador (127.0.0.1)
   'POST /api/shutdown': async () => { setTimeout(() => { console.log('\n  Uma versão mais nova do app foi aberta. Encerrando esta.'); process.exit(0); }, 150); return { ok: true }; },
   'POST /api/config': async (body) => publicConfig(saveConfig(body)),
@@ -319,6 +372,7 @@ const server = http.createServer(async (req, res) => {
     return send(res, 404, { error: 'Rota não encontrada' });
   }
   try {
+    refreshEngine();   // regras/prompt alterados no disco entram já neste pedido
     const body = req.method === 'POST' ? await readBody(req) : {};
     send(res, 200, await handler(body));
   } catch (err) {
