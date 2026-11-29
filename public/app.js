@@ -263,17 +263,13 @@ async function extractPdfText(buffer, onProgress) {
     if (line.trim()) lines.push(line.trim());
     pages.push(lines);
   }
-  // remove cabeçalhos/rodapés repetidos (comum no Confluence)
-  if (pages.length > 2) {
-    const freq = new Map();
-    pages.forEach((ls) => new Set(ls.map((l) => l.replace(/\d+/g, '#'))).forEach((k) => freq.set(k, (freq.get(k) || 0) + 1)));
-    const limit = Math.max(2, Math.ceil(pages.length * 0.5));
-    pages.forEach((ls, i) => (pages[i] = ls.filter((l) => (freq.get(l.replace(/\d+/g, '#')) || 0) < limit || l.length > 80)));
-  }
+  // remove cabeçalhos/rodapés repetidos e números de página (repetição + posição no topo/base de cada página)
+  const { cleanPages } = await import('./cleanpdf.mjs');
+  const cleaned = cleanPages(pages);
   const meta = await doc.getMetadata().catch(() => null);
-  const text = pages.map((ls) => ls.join('\n')).join('\n\n')
+  const text = cleaned.text
     .replace(/([a-zà-ú]) (fi|fl|ffi|ffl|ff) ([a-zà-ú])/gi, '$1$2$3');    // ligaduras soltas em PDFs exportados
-  return { text, pages: doc.numPages, title: cleanMetaTitle(meta?.info?.Title) };
+  return { text, pages: doc.numPages, title: cleanMetaTitle(meta?.info?.Title), removedLines: cleaned.removed.length };
 }
 /** PDF sem título nos metadados: usa a 1ª linha do documento quando ela tem cara de título ("Como Criar uma Conta no Roblox…") */
 function firstLineTitle(text) {
@@ -415,7 +411,7 @@ async function generateAndValidate(src, mermaidReady, forceProvider, type = pref
   return {
     id: uid(), title: src.title, code, warning, provider, model, type: res.type || type,
     auto: !!res.auto, autoReason: res.autoReason || '', issues: res.issues || [], structure: res.structure || null, goal: res.goal || '',
-    functional: res.functional ? { checks: res.functional.checks || [], content: (res.functional.content || []).map((c) => c.category),
+    functional: res.functional ? { checks: res.functional.checks || [], prerender: res.functional.prerender || [], content: (res.functional.content || []).map((c) => c.category),
       // como cada decisão foi entendida: quem decide, o que o "Sim" significa e para onde vai cada resposta
       decisions: (res.functional.activities || []).filter((a) => a.type === 'decision').map((a) => ({ label: a.label, lane: a.lane, kind: a.decision_kind || '',
         state: a.condition?.state || 'neutro', outcomes: (a.outcomes || []).map((o) => ({ answer: o.answer, kind: o.kind, to: String(o.to_label || '').replace(/<br\/>.*/, '') })) })) } : null,
@@ -820,10 +816,10 @@ function segHits(a, b, n) {
 function validationList(item) {
   const issues = allIssues(item);
   if (!issues.length) return '<ul class="checks"><li class="ok"><span class="ic">✓</span><span>Nenhum problema encontrado: estrutura completa, decisões com saídas identificadas e desenho sem sobreposições.</span><span class="pen"></span></li></ul>';
-  const icon = { erro: '!', aviso: '?', 'interpretação': 'i', corrigido: '✓' };
-  const cls = { erro: 'bad', aviso: 'warn', 'interpretação': 'info', corrigido: 'ok' };
-  const name = { erro: 'Erro', aviso: 'Atenção', 'interpretação': 'Interpretação', corrigido: 'Corrigido automaticamente' };
-  const order = ['erro', 'aviso', 'interpretação', 'corrigido'];
+  const icon = { erro: '!', aviso: '?', 'interpretação': 'i', corrigido: '✓', 'observação': '•' };
+  const cls = { erro: 'bad', aviso: 'warn', 'interpretação': 'info', corrigido: 'ok', 'observação': 'info' };
+  const name = { erro: 'Erro', aviso: 'Atenção', 'interpretação': 'Interpretação', corrigido: 'Corrigido automaticamente', 'observação': 'Observação do documento' };
+  const order = ['erro', 'aviso', 'interpretação', 'corrigido', 'observação'];
   return `<ul class="checks issues">${issues.sort((a, b) => order.indexOf(a.level) - order.indexOf(b.level)).map((i) =>
     `<li class="${cls[i.level] || 'info'}"><span class="ic">${icon[i.level] || 'i'}</span><span><small>${esc(name[i.level] || i.level)}</small>${esc(i.message)}</span><span class="pen"></span></li>`).join('')}</ul>`;
 }
@@ -895,7 +891,22 @@ function renderAnalysis() {
 const GENERIC_LANE = 'Responsável não especificado';
 function lanesCard(item) {
   const info = laneInfo(item.code);
-  if (!info.lanes.length) return '';
+  if (!info.lanes.length) {
+    // sem raias: o documento não identifica responsáveis suficientes (ou só um). A validação continua visível e o
+    // usuário pode dizer quem faz cada atividade para criar as raias.
+    if (!info.free.length) return functionalChecksHtml(item) ? `<div class="a-card wide" id="lanesCard">${functionalChecksHtml(item)}</div>` : '';
+    return `<div class="a-card wide" id="lanesCard" data-free="1">
+      <h3>Responsáveis</h3>
+      <p>O fluxo está organizado só pelas etapas, sem raias: o documento não identifica responsáveis suficientes para dividir as atividades (nada foi inventado).
+        Se você sabe quem executa cada atividade, informe abaixo para criar as raias.</p>
+      <details class="lane-acts"><summary>Atividades e responsáveis (${info.free.length})</summary>
+        <table>${info.free.map((a) => `<tr><td>${esc(a.label)}</td><td><input class="new-lane" data-new="${esc(a.id)}" placeholder="Quem executa" maxlength="60" list="laneNames"></td></tr>`).join('')}</table>
+        <datalist id="laneNames"></datalist>
+      </details>
+      <div class="a-actions"><button class="btn-outline sm" id="btnLanes">Criar raias</button></div>
+      ${functionalChecksHtml(item)}
+    </div>`;
+  }
   const generic = info.lanes.some((l) => l.title === GENERIC_LANE);
   const acts = info.lanes.flatMap((l) => l.nodes.filter((n) => !/^(INICIO|FIM\w*)$/.test(n.id) && !/^N\d/.test(n.id)).map((n) => ({ ...n, lane: l.id })));
   const opts = (sel) => info.lanes.map((l) => `<option value="${esc(l.id)}"${l.id === sel ? ' selected' : ''}>${esc(l.title)}</option>`).join('') + '<option value="novo">+ Nova raia…</option>';
@@ -928,9 +939,11 @@ function functionalChecksHtml(item) {
     count['pré-requisito'] ? plural(count['pré-requisito'], 'pré-requisito', 'pré-requisitos') : '',
     count['explicativa'] ? plural(count['explicativa'], 'frase explicativa fora do fluxo', 'frases explicativas fora do fluxo') : '',
   ].filter(Boolean);
-  return `<details class="lane-acts f-checks"${f.checks.some((c) => !c.ok) ? ' open' : ''}><summary>Validação do Funcional (${f.checks.filter((c) => c.ok).length}/${f.checks.length})</summary>
+  return `<details class="lane-acts f-checks"${f.checks.some((c) => !c.ok) || (f.prerender || []).some((c) => !c.ok) ? ' open' : ''}><summary>Validação do Funcional (${f.checks.filter((c) => c.ok).length}/${f.checks.length})</summary>
       ${parts.length ? `<p class="muted" style="margin:6px 0 10px;font-size:13px">Documento classificado: ${esc(parts.join(' · '))}.</p>` : ''}
       <ul class="checks">${f.checks.map((c) => `<li class="${c.ok ? 'ok' : 'bad'}"><span class="ic">${c.ok ? '✓' : '!'}</span><span>${esc(c.label)}${c.detail ? `<small>${esc(c.detail)}</small>` : ''}</span><span class="pen"></span></li>`).join('')}</ul>
+      ${(f.prerender || []).length ? `<p style="margin:12px 0 4px;font-weight:600;font-size:13px">Validação antes de desenhar (${f.prerender.filter((c) => c.ok).length}/${f.prerender.length})</p>
+      <ul class="checks">${f.prerender.map((c) => `<li class="${c.ok ? 'ok' : 'bad'}"><span class="ic">${c.ok ? '✓' : '!'}</span><span>${esc(c.label)}${c.fixed ? '<small>corrigido automaticamente</small>' : c.detail ? `<small>${esc(c.detail)}</small>` : ''}</span><span class="pen"></span></li>`).join('')}</ul>` : ''}
       ${(f.decisions || []).length ? `<p style="margin:12px 0 4px;font-weight:600;font-size:13px">Decisões interpretadas</p>
       <ul class="dec-sem" style="margin:0;padding-left:18px;font-size:13px;line-height:1.5">${f.decisions.map((d) => `<li><b>${esc(d.label)}</b> <span class="muted">(${esc(d.kind === 'automatizada' ? 'decisão automática' : d.kind === 'humana' ? 'decisão humana' : 'decisão')}${d.lane ? ' · ' + esc(d.lane) : ''})</span><br>${d.outcomes.map((o) => `${esc(o.answer || '—')} = ${esc(o.kind)} → ${esc(o.to)}`).join(' · ')}</li>`).join('')}</ul>` : ''}
     </details>`;
@@ -938,6 +951,28 @@ function functionalChecksHtml(item) {
 function bindLanesCard(item) {
   const card = $('#lanesCard');
   if (!card) return;
+  if (card.dataset.free) {
+    const btn = $('#btnLanes');
+    if (!btn) return;
+    // nomes já digitados viram sugestões para as outras atividades
+    const names = () => [...new Set([...card.querySelectorAll('input[data-new]')].map((i) => i.value.trim()).filter(Boolean))];
+    card.querySelectorAll('input[data-new]').forEach((i) => { i.oninput = () => { $('#laneNames').innerHTML = names().map((n) => `<option value="${esc(n)}">`).join(''); }; });
+    btn.onclick = async () => {
+      const move = {};
+      const inputs = [...card.querySelectorAll('input[data-new]')];
+      inputs.forEach((i) => { if (i.value.trim()) move[i.dataset.new] = 'novo:' + i.value.trim(); });
+      const missing = inputs.filter((i) => !i.value.trim()).length;
+      if (missing) { toast(`Informe quem executa todas as atividades (${missing} sem responsável).`, 4500); return; }
+      const code = applyLaneEdits(item.code, { move });
+      if (code === item.code) { toast('Não foi possível criar as raias.'); return; }
+      Object.assign(item, { code, visual: null });
+      updateItem(item.id, { code, visual: null });
+      await openItem(item);
+      setTab('analysis');
+      toast('Raias criadas.');
+    };
+    return;
+  }
   card.querySelectorAll('select[data-act]').forEach((sel) => { sel.onchange = () => { card.querySelector(`input[data-new="${sel.dataset.act}"]`).hidden = sel.value !== 'novo'; }; });
   $('#btnLanes').onclick = async () => {
     const info = laneInfo(item.code);

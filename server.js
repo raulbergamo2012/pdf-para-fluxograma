@@ -15,6 +15,7 @@ const { exec } = require('child_process');
 
 const { detectStatus, probeOllama, generateWithAI, repairWithAI } = require('./lib/ai');
 const { sanitizeMermaid } = require('./lib/sanitize');
+const { stripMeta, removedSummary } = require('./lib/docclean');
 const { heuristicMermaid, TYPES } = require('./lib/heuristic');
 const { mergeAlternativeSteps } = require('./lib/coherence');
 const { fixLanes } = require('./lib/lanes');
@@ -190,7 +191,10 @@ function htmlToText(html) {
 async function apiGenerate(body) {
   const started = Date.now();
   const cfg = loadConfig();
-  const text = String(body.text || '').trim();
+  // metadados, números de página, avisos legais, referências: fora antes de qualquer interpretação (IA ou Regras)
+  const cleaned = stripMeta(String(body.text || ''));
+  const text = cleaned.text.trim();
+  const cleanNote = removedSummary(cleaned.removed);
   const title = String(body.title || 'Fluxograma').slice(0, 160);
   const direction = body.direction || cfg.direction || 'TD';
   // processo · raias · decisao · auto (o gerador escolhe o layout pela estrutura do documento)
@@ -202,14 +206,14 @@ async function apiGenerate(body) {
   const status = body.provider === 'regras' ? { provider: 'regras', model: '' } : await detectStatus(cfg);
   // camadas 3 e 4: todo código (Regras ou IA) passa pelo modelo estruturado e pela validação antes de ir à tela
   const done = (r) => {
-    const fin = finalize(r.code, { text, type, interpreted: !!(r.notes && r.notes.length), sources: r.sources, content: r.content });
-    const issues = [...(r.notes || []).map((m) => ({ level: 'interpretação', message: m })), ...fin.issues];
-    return { ...r, code: fin.code, type, auto, autoReason: pick.reason, issues, structure: summary(fin.model), functional: fin.functional || null, notes: undefined, sources: undefined, content: undefined, durationMs: Date.now() - started };
+    const fin = finalize(r.code, { text, type, interpreted: !!(r.notes && r.notes.length), sources: r.sources, content: r.content, observations: r.observations });
+    const issues = [...(cleanNote ? [{ level: 'interpretação', message: cleanNote }] : []), ...(r.notes || []).map((m) => ({ level: 'interpretação', message: m })), ...fin.issues];
+    return { ...r, code: fin.code, type, auto, autoReason: pick.reason, issues, structure: summary(fin.model), functional: fin.functional || null, notes: undefined, sources: undefined, content: undefined, observations: undefined, durationMs: Date.now() - started };
   };
   const viaRegras = (warning) => {
     const report = {};
     const code = heuristicMermaid(text, title, direction, type, { natural: pick.natural, report });
-    return done({ code: auto ? code.replace(/^(%% tipo: \w+)/, `$1\n%% modo: automático`) : code, provider: 'regras', model: '', warning, notes: report.warnings, goal: report.goal, sources: report.sources, content: report.content });
+    return done({ code: auto ? code.replace(/^(%% tipo: \w+)/, `$1\n%% modo: automático`) : code, provider: 'regras', model: '', warning, notes: report.warnings, goal: report.goal, sources: report.sources, content: report.content, observations: report.observations });
   };
 
   if (status.provider === 'regras') {

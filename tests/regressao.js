@@ -1,0 +1,207 @@
+/* Testes de regressão do Fluxograma Funcional (v4.0.8): os 12 casos pedidos + a validação antes de desenhar.
+ * Cada documento é curto e genérico (nenhum é cópia de um PDF real): o que se testa é a REGRA, não o exemplo.
+ *   node tests/regressao.js          (também roda em: npm test)
+ */
+const assert = require('assert');
+const { heuristicMermaid } = require('../lib/heuristic');
+const { finalize } = require('../lib/pipeline');
+const { fromMermaid } = require('../lib/model');
+const { stripMeta } = require('../lib/docclean');
+const { preRender, evaluate } = require('../lib/prerender');
+
+/** gera o Funcional como o servidor (modo Regras): limpeza de metadados → heurística → finalize */
+function gen(raw, title = 'Documento') {
+  const text = stripMeta(raw).text;
+  const report = {};
+  const code = heuristicMermaid(text, title, 'TD', 'raias', { report });
+  const fin = finalize(code, { text, type: 'raias', interpreted: !!report.warnings.length, content: report.content, sources: report.sources, observations: report.observations });
+  const m = fromMermaid(fin.code);
+  const nodes = [...m.nodes.values()];
+  const by = (re) => nodes.find((n) => re.test(n.label));
+  const outs = (n) => m.edges.filter((e) => e.from === n?.id);
+  const reaches = (a, b) => { const seen = new Set([a.id]), st = [a.id]; while (st.length) { const id = st.pop(); if (id === b.id) return true; for (const e of m.edges) if (e.from === id && !seen.has(e.to)) { seen.add(e.to); st.push(e.to); } } return false; };
+  return { code: fin.code, issues: fin.issues, m, nodes, by, outs, reaches, functional: fin.functional, end: nodes.find((n) => n.type === 'end') };
+}
+/** regras que valem para TODO resultado */
+function universal(r) {
+  const pre = r.functional?.prerender || [];
+  assert.strictEqual(pre.length, 16, 'validação antes de desenhar com 16 critérios');
+  const bad = pre.filter((c) => !c.ok && c.id !== 11);
+  assert(!bad.length, 'critérios reprovados: ' + bad.map((c) => `${c.id} ${c.detail}`).join(' | '));
+  assert(!r.m.groups.some((g) => /n[aã]o especificado/i.test(g.title)), 'raia "Responsável não especificado"');
+  assert(!r.nodes.some((n) => /caminho n[aã]o (documentado|descrito)|processo conclu[ií]do/i.test(n.label)), 'caixa inventada');
+  for (const n of r.nodes) if (n.type !== 'start' && n.type !== 'end') assert(n.label.split(/\s+/).length <= 5, 'mais de 5 palavras: ' + n.label);
+  assert.strictEqual(r.nodes.filter((n) => n.type === 'start').length, 1, 'um Início');
+  assert.strictEqual(r.nodes.filter((n) => n.type === 'end').length, 1, 'um Fim');
+}
+
+const results = [];
+async function t(name, fn) {
+  try { await fn(); results.push(['✔', name]); }
+  catch (e) { results.push(['✘', name + ' — ' + e.message.split('\n')[0]]); process.exitCode = 1; }
+}
+
+(async () => {
+  const { cleanPages } = await import('../public/cleanpdf.mjs');
+
+  await t('01 responsável único → só etapas, explicado na análise', () => {
+    const r = gen(`Conferência de notas fiscais\n\n1. O analista recebe a nota fiscal.\n2. O analista confere os valores da nota.\n3. O analista arquiva a nota no sistema de documentos.`);
+    universal(r);
+    assert(!r.m.groups.length, 'sem raias com um responsável só');
+    assert(r.issues.some((i) => /Só há um responsável/.test(i.message)), 'análise explica a ausência de raias');
+  });
+
+  await t('02 vários responsáveis → uma raia por responsável real', () => {
+    const r = gen(`Pedido de compra\n\n1. O solicitante preenche o pedido de compra.\n2. O gestor aprova o pedido.\n3. O comprador cota os preços com fornecedores.\n4. O comprador emite a ordem de compra.\n5. O almoxarife recebe o material.`);
+    universal(r);
+    const titles = r.m.groups.map((g) => g.title);
+    assert(titles.length >= 3, 'raias: ' + titles);
+    assert(/Solicitante/.test(titles) && /Gestor/.test(titles) && /Comprador/.test(titles), 'raias reais: ' + titles);
+    const lane = (re) => r.m.groups.find((g) => g.id === r.by(re)?.group)?.title;
+    assert.strictEqual(lane(/^Emitir ordem/), 'Comprador', 'atividade na raia de quem executa');
+  });
+
+  await t('03 nenhum responsável → sem raias e aviso na análise', () => {
+    const r = gen(`Limpeza do filtro\n\n1. Desligue o aparelho da tomada.\n2. Retire a tampa frontal.\n3. Lave o filtro com água corrente.\n4. Deixe o filtro secar à sombra.\n5. Recoloque o filtro e a tampa.`);
+    universal(r);
+    assert(!r.m.groups.length, 'sem raias');
+    assert(r.issues.some((i) => /não identifica responsáveis/.test(i.message)), 'análise registra a falta de responsáveis');
+  });
+
+  await t('04 decisão completa → losango com Sim/Não e os dois caminhos concluídos', () => {
+    const r = gen(`Análise de crédito\n\n1. O analista avalia a proposta de crédito.\n2. Se a proposta for aprovada, o analista libera o crédito.\n3. Caso contrário, o analista comunica a recusa ao cliente.\n4. O cliente recebe a resposta.`);
+    universal(r);
+    const d = r.nodes.find((n) => n.type === 'decision');
+    assert(d && /\?$/.test(d.label), 'losango com pergunta');
+    const ans = r.outs(d).map((e) => e.label).sort();
+    assert.deepStrictEqual(ans, ['Não', 'Sim'], 'respostas: ' + ans);
+    for (const e of r.outs(d)) assert(r.reaches(r.m.nodes.get(e.to), r.end), `ramo ${e.label} chega ao Fim`);
+  });
+
+  await t('05 verificação sem desvio → retângulo, não losango', () => {
+    const r = gen(`Instalação da impressora\n\n1. Ligue a impressora.\n2. Verifique se o cabo USB está conectado.\n3. Instale o driver no computador.\n4. Imprima uma página de teste.`);
+    universal(r);
+    assert(!r.nodes.some((n) => n.type === 'decision'), 'nenhum losango sem desvio no documento');
+    const v = r.by(/^Verificar/);
+    assert(v && v.type === 'process', 'verificação como atividade: ' + v?.label);
+  });
+
+  await t('06 ação opcional → Sim faz a atividade, Não segue, e os dois reconvergem', () => {
+    const r = gen(`Envio de relatório\n\n1. O colaborador redige o relatório mensal.\n2. Se desejar, o colaborador anexa gráficos ao relatório.\n3. O colaborador envia o relatório ao coordenador.\n4. O coordenador revisa o relatório.`);
+    universal(r);
+    const d = r.nodes.find((n) => n.type === 'decision');
+    assert(d, 'opção que muda o fluxo vira decisão');
+    const sim = r.outs(d).find((e) => e.label === 'Sim'), nao = r.outs(d).find((e) => e.label === 'Não');
+    assert(sim && nao, 'Sim e Não');
+    const send = r.by(/^Enviar relatório/);
+    assert(/^Anexar/.test(r.m.nodes.get(sim.to).label), 'Sim → atividade opcional');
+    assert(r.reaches(r.m.nodes.get(sim.to), send) && nao.to === send.id, 'reconvergência no passo seguinte');
+  });
+
+  await t('07 retorno a etapa anterior → seta de volta ao passo indicado', () => {
+    const r = gen(`Cadastro de fornecedor\n\n1. O fornecedor envia os documentos.\n2. O analista confere os documentos.\n3. Os documentos estão completos?\n   - Sim: o analista cadastra o fornecedor.\n   - Não: o fornecedor envia os documentos novamente (volta ao passo 1).\n4. O sistema envia a confirmação ao fornecedor.`);
+    universal(r);
+    const d = r.nodes.find((n) => n.type === 'decision');
+    const back = r.outs(d).find((e) => e.label === 'Não');
+    assert(back, 'saída Não');
+    const target = r.m.nodes.get(back.to);
+    assert(/^Enviar documentos/.test(target.label) && target.order < d.order, 'Não volta ao passo 1: ' + target.label);
+  });
+
+  await t('07b retorno por número ("volta ao passo 2") → seta para o passo 2 da lista', () => {
+    const r = gen(`Reembolso\n\n1. O colaborador reúne os comprovantes.\n2. O colaborador preenche o formulário de reembolso.\n3. O gestor analisa o pedido.\n4. O pedido foi aprovado?\n   - Sim: o financeiro paga o reembolso.\n   - Não: o colaborador corrige o pedido (volta ao passo 2).`);
+    universal(r);
+    const fix = r.by(/^Corrigir pedido/), form = r.by(/^Preencher formulário/);
+    assert(fix && form && r.outs(fix).some((e) => e.to === form.id), 'Corrigir pedido → Preencher formulário: ' + r.outs(fix).map((e) => r.m.nodes.get(e.to).label));
+    assert.strictEqual(r.by(/^Reunir comprovantes/)?.label, 'Reunir comprovantes', '"reúne" → "Reunir"');
+  });
+
+  await t('08 cabeçalho e rodapé repetidos → fora do texto e do desenho', () => {
+    const pages = [1, 2, 3].map((p) => ['Manual de Procedimentos — Setor Financeiro', 'MP-FIN-007 · Revisão 3',
+      ...(p === 1 ? ['Reembolso de despesas', '1. O colaborador reúne os comprovantes.', '2. O colaborador preenche o formulário de reembolso.']
+        : p === 2 ? ['3. O gestor aprova o reembolso.', '4. O financeiro confere os comprovantes.'] : ['5. O financeiro realiza o pagamento.', 'Disponível em: https://intranet.exemplo/mp-fin-007']),
+      'Uso interno', `Página ${p} de 3`]);
+    const { text: clean, removed } = cleanPages(pages);
+    assert(!/Página \d de 3/.test(clean) && !/MP-FIN-007 · Revisão/.test(clean), 'rodapé/cabeçalho removidos na extração');
+    assert((removed || []).length >= 6, 'linhas removidas registradas');
+    assert(clean.split('\n')[0] === 'Reembolso de despesas', 'título próprio do documento no lugar do cabeçalho: ' + clean.split('\n')[0]);
+    const r = gen(clean);
+    universal(r);
+    assert(!r.nodes.some((n) => /manual|página|uso interno|intranet|revis[aã]o 3/i.test(n.label)), 'nada de metadado no desenho');
+    assert(r.by(/^Realizar pagamento|^Pagar/), 'conteúdo real preservado');
+  });
+
+  await t('09 atividades repetidas → diferenciadas pelo destino; iguais em sequência unidas', () => {
+    const r = gen(`Revisão de contrato\n\n1. O redator envia o contrato para o jurídico.\n2. O jurídico revisa as cláusulas.\n3. O redator envia o contrato para a diretoria.\n4. A diretoria assina o contrato.`);
+    universal(r);
+    const sends = r.nodes.filter((n) => /^Enviar contrato/.test(n.label));
+    assert.strictEqual(sends.length, 2, 'dois envios');
+    assert.notStrictEqual(sends[0].label, sends[1].label, 'envios diferenciados pelo destino: ' + sends.map((n) => n.label));
+    // duplicata consecutiva (mesmo texto, um seguido do outro) é unida pela validação antes de desenhar
+    const m = fromMermaid('%% tipo: raias\nflowchart TD\n  INICIO(["Início"])\n  P1["Conferir dados"]\n  P2["Conferir dados"]\n  P3["Emitir recibo"]\n  FIM(["Fim"])\n  INICIO --> P1\n  P1 --> P2\n  P2 --> P3\n  P3 --> FIM');
+    const pre = preRender(m, []);
+    assert.strictEqual([...m.nodes.values()].filter((n) => n.label === 'Conferir dados').length, 1, 'duplicata unida');
+    assert(pre.criteria.find((c) => c.id === 14).fixed, 'registrada como corrigida');
+  });
+
+  await t('10 entrada de dados → paralelogramo, de forma consistente', () => {
+    const r = gen(`Abertura de conta\n\n1. O cliente acessa o aplicativo do banco.\n2. O cliente informa o CPF.\n3. O cliente preenche os dados pessoais.\n4. O sistema valida as informações.\n5. O cliente cria a senha de acesso.`);
+    universal(r);
+    for (const re of [/^Informar CPF/, /^Preencher dados pessoais/]) assert.strictEqual(r.by(re)?.type, 'io', 'entrada de dados em paralelogramo: ' + r.by(re)?.label);
+    assert.strictEqual(r.by(/^Validar informações/)?.type, 'process', 'ação do sistema em retângulo');
+    assert.strictEqual(r.by(/^Acessar aplicativo/)?.type, 'process', 'ação comum em retângulo');
+  });
+
+  await t('11 fases diferentes → cada atividade na sua etapa, sem estado inventado', () => {
+    const r = gen(`Admissão de funcionário\n\nEtapa 1 – Documentação\n1. O candidato entrega os documentos.\n2. O RH confere os documentos.\n\nEtapa 2 – Integração\n1. O RH agenda o treinamento.\n2. O gestor apresenta a equipe ao novo funcionário.`);
+    universal(r);
+    const stages = r.m.header.filter((h) => /^%%\s*etapa:/.test(h));
+    assert(stages.length >= 2, 'duas etapas: ' + stages);
+    const inStage = (re, st) => stages.some((h) => h.includes(st) && new RegExp(`\\b${r.by(re)?.id}\\b`).test(h.split('::')[1] || ''));
+    assert(inStage(/^Conferir documentos/, 'Documentação'), 'conferência na etapa Documentação');
+    assert(inStage(/^Agendar treinamento/, 'Integração'), 'treinamento na etapa Integração');
+    assert(!r.nodes.some((n) => /conclu[ií]d[oa]$/i.test(n.label) && n.type !== 'decision'), 'sem "Processo concluído"');
+  });
+
+  await t('12 caminho alternativo → métodos em paralelo que reconvergem', () => {
+    const r = gen(`Emissão de segunda via\n\nO cliente pode solicitar a segunda via de duas formas: pelo site ou pela central telefônica.\n\nPelo site\n1. O cliente acessa a área do cliente.\n2. O cliente baixa a segunda via.\n\nPela central telefônica\n1. O cliente liga para a central.\n2. O atendente envia a segunda via por e-mail.\n\nDepois da emissão\n1. O cliente paga a fatura.`);
+    universal(r);
+    const pay = r.by(/^Pagar fatura/);
+    const site = r.by(/^Baixar segunda via/), phone = r.by(/^Enviar segunda via/);
+    assert(site && phone && pay, 'os dois métodos e o passo comum');
+    assert(r.reaches(site, pay) && r.reaches(phone, pay), 'os dois métodos reconvergem no pagamento');
+    assert(!r.reaches(site, phone) && !r.reaches(phone, site), 'métodos alternativos, não em sequência');
+  });
+
+  await t('validação antes de desenhar corrige e registra', () => {
+    const code = '%% tipo: raias\nflowchart TD\n  subgraph R1["Cliente"]\n    INICIO(["Início"])\n    P1["Página 2 de 5"]\n    P2["Envia o pedido"]\n    P3["Pedido está correto?"]\n    P4["Caminho não documentado"]\n    P9["Processo concluído"]\n    FIM(["Fim"])\n  end\n  subgraph R2["Vendedor"]\n    P5["Separar o pedido e conferir cuidadosamente todos os itens solicitados"]\n    P6["Informar código de rastreio"]\n    P7["Item solto"]\n  end\n  INICIO --> P1\n  P1 --> P2\n  P2 --> P3\n  P3 --> P4\n  P4 --> P5\n  P5 --> P6\n  P6 --> P9\n  P9 --> FIM\n  P2 --> X9';
+    const m = fromMermaid(code), issues = [];
+    m.nodes.delete('X9'); // ligação para um elemento que não existe (o parser cria o nó; aqui ele some)
+    const before = evaluate(m).filter((c) => !c.ok).map((c) => c.id);
+    for (const id of [2, 4, 7, 8, 9, 13, 15, 16]) assert(before.includes(id), `critério ${id} detectado antes: ${before}`);
+    const pre = preRender(m, issues);
+    const left = pre.criteria.filter((c) => !c.ok).map((c) => c.id);
+    assert(!left.length, 'tudo corrigido: ' + JSON.stringify(pre.criteria.filter((c) => !c.ok)));
+    const labels = [...m.nodes.values()].map((n) => n.label);
+    assert(!labels.some((l) => /Página|não documentado|concluído|Item solto/.test(l)), 'metadado, caixa genérica, estado inventado e item solto fora: ' + labels);
+    assert(labels.includes('Enviar pedido') && labels.includes('Verificar se pedido está correto'), 'texto em verbo e pergunta sem respostas virou verificação: ' + labels);
+    assert(issues.some((i) => i.level === 'corrigido' && /Validação antes de desenhar/.test(i.message)), 'log de correção');
+    assert(issues.some((i) => i.level === 'observação' && /Item solto/.test(i.message)), 'item solto levado para a análise');
+    assert([...m.nodes.values()].find((n) => /^Informar código/.test(n.label)).type === 'io', 'entrada de dados em paralelogramo');
+  });
+
+  await t('raias criadas pelo usuário num fluxo sem raias (todas as atividades com responsável)', async () => {
+    const { laneInfo, applyLaneEdits } = await import('../public/functional.mjs');
+    const r = gen(`Limpeza do filtro\n\n1. Desligue o aparelho da tomada.\n2. Retire a tampa frontal.\n3. Lave o filtro com água corrente.`);
+    const info = laneInfo(r.code);
+    assert(!info.lanes.length && info.free.length === 3, 'atividades soltas: ' + JSON.stringify(info.free));
+    assert.strictEqual(applyLaneEdits(r.code, { move: { [info.free[0].id]: 'novo:Técnico' } }), r.code, 'incompleto: não muda nada');
+    const code = applyLaneEdits(r.code, { move: Object.fromEntries(info.free.map((a, i) => [a.id, i < 2 ? 'novo:Técnico' : 'novo:Auxiliar'])) });
+    const m = fromMermaid(code);
+    assert.deepStrictEqual(m.groups.map((g) => g.title), ['Técnico', 'Auxiliar']);
+    assert(m.nodes.get('INICIO').group === m.groups[0].id && m.nodes.get('FIM').group === m.groups[1].id, 'Início com o 1º passo, Fim com o último');
+  });
+
+  for (const [ok, name] of results) console.log(`${ok} ${name}`);
+  console.log(results.every((r) => r[0] === '✔') ? `\n✔ ${results.length} testes de regressão aprovados` : '\n✘ há testes de regressão com falha');
+})();

@@ -16,6 +16,52 @@ Aplicação local que transforma documentações (PDFs do Confluence, manuais, p
 
 Não há `npm install`: o projeto não tem dependências, e o Mermaid e o pdf.js já estão em `public/vendor`. Tudo funciona sem internet.
 
+## Novidades da versão 4.0.8: Funcional profissional (raias reais, símbolos, textos curtos e validação antes de desenhar)
+
+**Raias = responsáveis reais** (`lib/pipeline.js` → `realLanes`)
+- Nunca aparece a raia "Responsável não especificado". Instruções no imperativo, num processo com outros responsáveis
+  (ou com um sistema que responde a quem lê), ficam na raia **Usuário**, e a análise registra que esse responsável foi
+  **inferido**.
+- Sem responsáveis identificáveis, ou com um só, o fluxo é organizado **só pelas etapas**, e a análise explica por quê.
+
+**Símbolos consistentes**: um Início e um Fim (terminadores); ações em retângulo; **paralelogramo só para entrada de
+dados feita por uma pessoa** (preencher, informar, digitar, cadastrar…), sempre do mesmo jeito; losango só para
+decisões reais. Uma verificação que não muda o caminho ("Verifique se o cabo está conectado") é uma atividade.
+Não existem mais as caixas "Caminho não documentado" nem "Processo concluído": a ausência vai para a análise.
+
+**Opcional**: "opcional", "se desejar", "caso queira", "quando necessário", "se aplicável" viram decisão só quando
+mudam o fluxo (Sim → atividade, Não → próximo passo, e os dois reconvergem). "Pode levar até dois dias" não é opção.
+Respostas escritas como itens ("Sim: …", "Não: …", "Se sim, …") são lidas como os ramos da pergunta anterior.
+
+**Textos com até 5 palavras** (`lib/labels.js`), reduzidos pelo significado: "Realizar o preenchimento completo dos
+dados solicitados" → "Preencher dados solicitados"; "Efetuar a conferência das informações cadastradas" → "Conferir
+informações cadastradas"; "Selecionar uma das opções apresentadas pelo sistema" → "Selecionar opção disponível".
+Verbo no infinitivo primeiro, sem artigos, sem palavras cortadas. Duas ações numa caixa viram duas caixas; "A ou B"
+deixa A na caixa e B como alternativa na análise. Dicas, requisitos e observações vão para a análise (tipo
+"Observação do documento"), nunca para dentro das caixas.
+
+**Cabeçalhos, rodapés e metadados** (`public/cleanpdf.mjs` + `lib/docclean.js`): linhas repetidas no topo/base das
+páginas, "Página X de Y", números de página, nomes de arquivo, URLs soltas, datas de exportação, avisos legais,
+trilhas do Confluence e referências bibliográficas saem antes da interpretação (por repetição, posição e forma da
+linha — nunca por frases de um documento específico). A análise informa quantas linhas foram removidas.
+
+**Atividades repetidas**: o mesmo nome em pontos diferentes ganha o destino informado no documento ("Enviar contrato
+para jurídico" / "… para diretoria"); a mesma atividade duas vezes seguidas vira uma só.
+
+**Validação obrigatória antes de desenhar** (`lib/prerender.js`): valida → corrige o que for seguro → valida de novo
+→ registra → desenha. 16 critérios: um Início e um Fim; nada isolado; nenhuma linha solta; conexões para elementos
+existentes; decisões com Sim/Não; todo caminho chega a reconvergência, retorno ou Fim; textos ≤ 5 palavras; perguntas
+só em losango; atividades em retângulo começando com verbo; paralelogramo consistente; raias reais; atividades na raia
+certa; sem cabeçalho/rodapé; sem duplicatas; sem caminhos/estados inventados; sem caixas genéricas. O resultado
+aparece na aba Análise ("Validação antes de desenhar"), com o que foi corrigido automaticamente. As 14 verificações
+lógicas da 4.0.7 continuam.
+
+**Desenho**: setas longas dentro de uma raia passam por um corredor lateral ao lado das caixas (sem encostar nelas).
+
+**Testes**: `tests/regressao.js` (13 testes: responsável único, vários, nenhum, decisão completa, verificação sem
+desvio, ação opcional, retorno, cabeçalho/rodapé repetido, atividades repetidas, entrada de dados, fases, caminho
+alternativo e as correções automáticas), além dos 78 cenários de `tests/cenarios.js`. Tudo roda em `npm test`.
+
 ## Novidades da versão 4.0.7: métodos alternativos, procedimentos complementares e validação lógica
 
 **Métodos alternativos** (`lib/heuristic.js`)

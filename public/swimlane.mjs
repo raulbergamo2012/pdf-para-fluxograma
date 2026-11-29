@@ -294,7 +294,9 @@ export function autoLayout(code, opts = {}) {
   const laneW = useLanes ? Math.max(LR ? 120 : 210, ...lanes.map((_, l) => rawLane(l))) + (phases ? 56 : 0) : 0;   // fases: corredor lateral mais largo para as passagens
   const titleW = (t) => Math.min(320, measure(decode(t), 14, true) + 40);
   const titleLines = (t) => wrapText(decode(t), (LR ? 420 : laneCols ? 210 : laneW) - 20, 14, true).length;
-  const HEAD = useLanes ? Math.max(40, ...lanes.map((ln) => titleLines(ln.label) * 18 + 16)) : 0;
+  // sem responsáveis nomeados (Funcional organizado só por etapas): sem cabeçalho de raia vazio
+  const unnamed = useLanes && lanes.length === 1 && !decode(lanes[0].label || '').trim();
+  const HEAD = useLanes && !unnamed ? Math.max(40, ...lanes.map((ln) => titleLines(ln.label) * 18 + 16)) : 0;
   const mainPos = []; let acc = (LR ? 0 : HEAD) + PAD + 8;
   const stageRange = stageRows ? stageDefs.map((_, k) => {
     const rs = [...stageIdx].filter(([, kk]) => kk === k).map(([id]) => rank.get(id)).filter((x) => x != null);
@@ -328,7 +330,7 @@ export function autoLayout(code, opts = {}) {
     for (const k of Object.keys(box)) box[k] = Math.round(box[k]);
     // raias alternam um fundo levemente diferente e têm uma faixa de cor no cabeçalho: dá para seguir cada
     // responsável/etapa de cima a baixo sem confundir as colunas
-    nodes.push({ id: 'RAIA_' + (ln.id || l), shape: 'container', band: true, head: HEAD, ...box, text: decode(ln.label), fill: l % 2 ? (P.laneAltFill || '#f6f8fa') : P.laneFill, stroke: P.laneStroke, color: '#1d2b36', fontSize: 14, accent: P.laneAccent || P.stroke });
+    nodes.push({ id: 'RAIA_' + (ln.id || l), shape: 'container', band: !unnamed, head: HEAD, ...box, text: decode(ln.label), fill: l % 2 ? (P.laneAltFill || '#f6f8fa') : P.laneFill, stroke: P.laneStroke, color: '#1d2b36', fontSize: 14, accent: P.laneAccent || P.stroke });
   });
   if (stageRows) {
     // faixas das etapas: a coluna da esquerda traz o nome da etapa; uma linha divide as etapas atravessando as raias
@@ -526,6 +528,42 @@ export function autoLayout(code, opts = {}) {
   const corridorUse = new Map();
   const corridorTarget = new Map();
   const routeCache = new Map();
+  // tronco lateral para ligações longas bloqueadas na mesma coluna (com ou sem raias)
+  const trunkCache = new Map();
+  const sideTrunk = (e, A, B) => {
+    if (useLanes && laneOf.get(e.from) !== laneOf.get(e.to)) return null;
+    const ax = A.x + A.w / 2, bx = B.x + B.w / 2;
+    if (B.y <= A.y + A.h) return null;                                                // só destino abaixo da origem
+    const straight = [[Math.round(bx), A.y + A.h, Math.round(bx), B.y]];
+    if (!hitsAny(straight, A, B)) return null;                                       // caminho reto livre: não precisa
+    const isDia = kindOf(e.from) === 'diamond';
+    const taken = usedSide.get(e.from) || new Set();
+    // lado: o virado para o destino (se ele estiver de lado); senão Não à esquerda e Sim à direita
+    const facing = bx < ax - 4 ? sides.a : bx > ax + 4 ? sides.b : null;
+    const pref = facing || (/^sim\b/i.test(e.label || '') ? sides.b : sides.a);
+    const order = facing ? [facing] : [pref, pref === sides.a ? sides.b : sides.a];
+    const l = laneOf.get(e.to);
+    const lx1 = useLanes && laneStart[l] != null ? OX + laneStart[l] + 6 : 10, lx2 = useLanes && laneStart[l] != null ? OX + laneStart[l] + laneSize[l] - 6 : 1e9;
+    for (const side of order) {
+      if (isDia && taken.has(side)) continue;
+      const key = e.to + '|' + side;
+      if (!trunkCache.has(key)) {
+        // todas as ligações para o mesmo destino que podem usar este tronco: faixa vertical de todas elas
+        const top = Math.min(A.y, ...flowEdges.filter((x) => x.to === e.to && pos.get(x.from) && pos.get(x.from).y < B.y).map((x) => pos.get(x.from).y));
+        const band = [...pos.entries()].filter(([id, n]) => (!useLanes || laneOf.get(id) === l) && n.y + n.h > top - 4 && n.y < B.y + B.h + 4).map(([, n]) => n);
+        const x = side === sides.a ? Math.min(...band.map((n) => n.x)) - 22 : Math.max(...band.map((n) => n.x + n.w)) + 22;
+        trunkCache.set(key, x >= lx1 && x <= lx2 ? Math.round(x) : null);
+      }
+      const x = trunkCache.get(key);
+      if (x == null) continue;
+      const ay = Math.round(A.y + A.h / 2), by = Math.round(B.y + B.h / 2);
+      const sx = side === sides.a ? A.x : A.x + A.w, ex = side === sides.a ? B.x : B.x + B.w;
+      const segs = [[Math.min(sx, x), ay, Math.max(sx, x), ay], [x, ay, x, by], [Math.min(x, ex), by, Math.max(x, ex), by]];
+      if (hitsAny(segs, A, B)) continue;
+      return { fromPort: side, toPort: side, points: [[x, ay], [x, by]] };
+    }
+    return null;
+  };
   const laneRouteOnce = (e, A, B, laneNodeId, mode) => {
     const k = `${e.from}>${e.to}:${mode}`;
     if (!routeCache.has(k)) { sourceId = e.from; routeCache.set(k, laneRoute(A, B, laneNodeId, mode)); }
@@ -691,6 +729,11 @@ export function autoLayout(code, opts = {}) {
           if (!hitsAny(under, A, B)) { fromPort = sides.fwd; toPort = right ? sides.a : sides.b; points = [[ax, gy], [mx, gy], [mx, by]]; }
         }
       }
+    }
+    else if (!LR && dMain > 4 && sideTrunk(e, A, B)) {
+      // ligação longa na mesma coluna com blocos no caminho (ex.: vários caminhos até o Fim): tronco lateral com
+      // folga dos blocos; as setas que chegam ao mesmo destino pelo mesmo lado compartilham o tronco
+      ({ fromPort, toPort, points } = sideTrunk(e, A, B));
     }
     else if (Math.abs(dCross) <= 4 && (kindOf(e.from) !== 'diamond' || bottomExit.get(e.from) === e)) { fromPort = sides.fwd; toPort = sides.bwd; }
     else if (Math.abs(dCross) <= 4) {

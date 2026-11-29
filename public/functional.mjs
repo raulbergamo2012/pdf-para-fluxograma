@@ -23,7 +23,14 @@ export function laneInfo(code) {
   const handoffs = [...String(code).matchAll(/^\s*([A-Za-z_][\w-]*)\s*(?:-->|-\.->|==>)(?:\|[^|]*\|)?\s*([A-Za-z_][\w-]*)/gm)]
     .filter((m) => laneOf.get(m[1]) && laneOf.get(m[2]) && laneOf.get(m[1]) !== laneOf.get(m[2])).map((m) => ({ from: m[1], to: m[2] }));
   const stages = [...String(code).matchAll(/^\s*%%\s*etapa:\s*(.+?)\s*::/gm)].map((m) => m[1]);
-  return { lanes, handoffs, stages };
+  // fluxo sem raias (nenhum responsável ou um só no documento): as atividades soltas, para o usuário definir quem faz
+  const free = [];
+  if (!lanes.length) for (const line of String(code).split('\n')) {
+    if (/^\s*(flowchart|graph|classDef|class|style|linkStyle|direction|%%)\b/.test(line)) continue;
+    const n = NODE.exec(line);
+    if (n && !/^(INICIO|FIM\w*)$/.test(n[1]) && !/-->|-\.->|==>/.test(line)) free.push({ id: n[1], label: n[3].replace(/<br\s*\/?>.*$/i, '').trim() });
+  }
+  return { lanes, handoffs, stages, free };
 }
 
 /**
@@ -43,7 +50,7 @@ export function applyLaneEdits(code, { rename = {}, move = {} } = {}) {
     if (cur) cur.lines.push(line);
     else (seenLane ? tail : head).push(line);
   }
-  if (!lanes.length) return code;
+  if (!lanes.length) return createLanes(lines, move);
   // novas raias pedidas
   const byTitle = new Map(lanes.map((l) => [l.title.toLowerCase(), l]));
   let next = lanes.length + 1;
@@ -78,5 +85,38 @@ export function applyLaneEdits(code, { rename = {}, move = {} } = {}) {
     out.push(`${l.indent}subgraph ${l.id}["${l.title}"]`, ...l.lines, `${l.indent}end`);
   }
   out.push(...tail);
+  return out.join('\n');
+}
+
+/**
+ * Fluxo sem raias → raias definidas pelo usuário. move: id da atividade → "novo:Nome". Todas as atividades precisam
+ * de um responsável (nada é colocado numa raia por palpite); senão o código volta igual. O Início fica com quem faz
+ * o primeiro passo e o Fim com quem faz o último.
+ */
+function createLanes(lines, move) {
+  const isNode = (x) => !/^\s*(flowchart|graph|classDef|class|style|linkStyle|direction|%%)\b/.test(x) && !/-->|-\.->|==>/.test(x) && NODE.exec(x);
+  const nodeLines = lines.filter(isNode);
+  const ids = nodeLines.map((x) => NODE.exec(x)[1]);
+  const acts = ids.filter((id) => !/^(INICIO|FIM\w*)$/.test(id));
+  const title = (id) => String(move[id] || '').replace(/^novo:/i, '').trim().replace(/"/g, "'").slice(0, 60);
+  if (!acts.length || acts.some((id) => !title(id))) return lines.join('\n');
+  const edges = [...lines.join('\n').matchAll(/^\s*([A-Za-z_][\w-]*)\s*(?:-->|-\.->|==>)(?:\|[^|]*\|)?\s*([A-Za-z_][\w-]*)/gm)].map((m) => [m[1], m[2]]);
+  for (const id of ids.filter((x) => /^(INICIO|FIM\w*)$/.test(x))) {
+    const nb = id === 'INICIO' ? edges.find((e) => e[0] === id)?.[1] : edges.find((e) => e[1] === id && title(e[0]))?.[0];
+    move[id] = 'novo:' + (title(nb) || title(acts[id === 'INICIO' ? 0 : acts.length - 1]));
+  }
+  const lanes = [];
+  for (const id of ids) {
+    const t = title(id);
+    let lane = lanes.find((l) => l.title.toLowerCase() === t.toLowerCase());
+    if (!lane) { lane = { id: 'R' + (lanes.length + 1), title: t, lines: ['        direction TB'] }; lanes.push(lane); }
+    lane.lines.push('        ' + nodeLines[ids.indexOf(id)].trim());
+  }
+  const out = [];
+  let placed = false;
+  for (const x of lines) {
+    if (isNode(x)) { if (!placed) { for (const l of lanes) out.push(`    subgraph ${l.id}["${l.title}"]`, ...l.lines, '    end'); placed = true; } continue; }
+    out.push(x);
+  }
   return out.join('\n');
 }

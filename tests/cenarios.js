@@ -18,7 +18,7 @@ function generate(name, type = 'auto') {
   const pick = type === 'auto' ? chooseType(text, name) : { type, natural: false };
   const report = {};
   const code = heuristicMermaid(text, name, 'TD', pick.type, { natural: pick.natural, report });
-  const fin = finalize(code, { text, type: pick.type, interpreted: !!report.warnings.length, content: report.content, sources: report.sources });
+  const fin = finalize(code, { text, type: pick.type, interpreted: !!report.warnings.length, content: report.content, sources: report.sources, observations: report.observations });
   const m = fromMermaid(fin.code);
   const byLabel = (re) => [...m.nodes.values()].find((n) => re.test(n.label));
   const has = (a, b, label) => m.edges.some((e) => e.from === a?.id && e.to === b?.id && (label === undefined || e.label === label));
@@ -52,15 +52,15 @@ async function scenario(name, label, fn) {
     }
     // cruzamentos: um trecho horizontal de uma seta cortando um trecho vertical de OUTRA (encontros em "T" de setas
     // que convergem não contam)
-    const segs = model.edges.filter((e) => e.kind !== 'straight').map((e) => { const pts = routeEdge(model, e); return pts.slice(1).map((p, k) => [pts[k], p]); });
-    let crossings = 0;
+    const segs = model.edges.filter((e) => e.kind !== 'straight').map((e) => { const pts = routeEdge(model, e); const ss = pts.slice(1).map((p, k) => [pts[k], p]); ss.toEnd = /^FIM/.test(e.to); return ss; });
+    let crossings = 0, crossingsNoEnd = 0;
     for (let i = 0; i < segs.length; i++) for (let j = i + 1; j < segs.length; j++) for (const [a1, a2] of segs[i]) for (const [b1, b2] of segs[j]) {
       const h = a1[1] === a2[1] ? [a1, a2] : b1[1] === b2[1] ? [b1, b2] : null, v = h && (h[0] === a1 ? [b1, b2] : [a1, a2]);
       if (!h || v[0][0] !== v[1][0] || h === v) continue;
       const x = v[0][0], y = h[0][1];
-      if (x > Math.min(h[0][0], h[1][0]) + 2 && x < Math.max(h[0][0], h[1][0]) - 2 && y > Math.min(v[0][1], v[1][1]) + 2 && y < Math.max(v[0][1], v[1][1]) - 2) crossings++;
+      if (x > Math.min(h[0][0], h[1][0]) + 2 && x < Math.max(h[0][0], h[1][0]) - 2 && y > Math.min(v[0][1], v[1][1]) + 2 && y < Math.max(v[0][1], v[1][1]) - 2) { crossings++; if (!segs[i].toEnd && !segs[j].toEnd) crossingsNoEnd++; }
     }
-    return { overlap, through, nodes: boxes.length, crossings };
+    return { overlap, through, nodes: boxes.length, crossings, crossingsNoEnd };
   };
   const common = (r) => {
     assert(!r.issues.some((i) => i.level === 'erro'), 'validação com erro: ' + JSON.stringify(r.issues.filter((i) => i.level === 'erro')));
@@ -94,7 +94,9 @@ async function scenario(name, label, fn) {
     const d = r.byLabel(/Gestor aprova\?/);
     assert(d && r.has(d, r.byLabel(/^Encaminhar para financeiro/), 'Sim') && r.has(d, r.byLabel(/^Notificar colaborador/), 'Não'), 'aprovar/reprovar = uma decisão');
     assert(r.has(r.byLabel(/^Corrigir solicitação/), r.byLabel(/^Analisar solicitação/)), 'correção volta para a análise');
-    assert(r.has(r.byLabel(/^Devolver solicitação/), r.byLabel(/^Fim sem conclusão/)), 'devolução encerra (o próximo passo depende do pagamento)');
+    const dev = r.byLabel(/^Devolver solicitação/);
+    assert(dev && r.m.edges.some((e) => e.from === dev.id && r.m.nodes.get(e.to).type === 'end') && !r.has(dev, r.byLabel(/^Pagar\b/)), 'devolução encerra no Fim (único) e não segue para o pagamento');
+    assert.strictEqual([...r.m.nodes.values()].filter((n) => n.type === 'end').length, 1, 'um único Fim');
   });
 
   await scenario('falhas_backup', 'falhas e tentativas de correção', () => {
@@ -159,17 +161,18 @@ async function scenario(name, label, fn) {
     const r = generate('instalar_ps5', 'raias'); common(r);
     const vert = r.byLabel(/^Inserir disco com etiqueta/);
     assert(vert && !r.has(vert, r.byLabel(/^Inserir disco do jogo/)), '"voltada para a esquerda" não vira retorno');
-    assert(r.has(vert, r.byLabel(/^Instalação inicia/)), 'etiqueta → instalação');
+    assert(r.has(vert, r.byLabel(/^Iniciar instalação/)), 'etiqueta → instalação');
     const net = r.byLabel(/conectado à internet\?/);
-    assert(net && !r.has(net, r.byLabel(/^Instalação inicia/), 'Não'), 'Não da internet não inventa retorno');
-    assert(r.byLabel(/^Verificar se console está em Modo de Repouso/), '"Certifique-se" sem consequência vira passo');
+    assert(net && !r.has(net, r.byLabel(/^Iniciar instalação/), 'Não'), 'Não da internet não inventa retorno');
+    assert(r.byLabel(/^Verificar Modo de Repouso$/), '"Certifique-se" sem consequência vira passo (estado verificado preservado em 5 palavras)');
     const m = laneLayout(r), P = (re) => m.nodes.find((n) => re.test(n.text || ''));
     const d = P(/Qual instalação/), heads = [/^Ligar console/, /^Acessar PlayStation/, /^Abrir aplicativo/].map(P);
     assert(heads.every((n) => Math.abs(n.y + n.h / 2 - heads[0].y - heads[0].h / 2) < 2 && n.y > d.y), 'os 3 métodos começam na mesma linha, abaixo do losango');
     assert(new Set(heads.map((n) => Math.round(n.x))).size === 3, 'métodos lado a lado, sem empilhar');
     const lanes = m.nodes.filter((n) => /^RAIA_/.test(n.id)).map((n) => n.text);
-    assert.deepStrictEqual(lanes, ['Responsável não especificado', 'Sistema'], 'raias = quem executa (leitor não identificado + sistema): ' + lanes);
-    const inst = P(/^Instalação inicia/), lSys = m.nodes.find((n) => n.id.startsWith('RAIA_') && n.text === 'Sistema');
+    assert.deepStrictEqual(lanes, ['Usuário', 'Sistema'], 'raias = quem executa (Usuário inferido pelo contexto + sistema): ' + lanes);
+    assert(r.issues.some((i) => /Responsável inferido pelo contexto/.test(i.message)), 'a inferência fica registrada na análise');
+    const inst = P(/^Iniciar instalação/), lSys = m.nodes.find((n) => n.id.startsWith('RAIA_') && n.text === 'Sistema');
     assert(inst.x >= lSys.x && inst.x + inst.w <= lSys.x + lSys.w, '"a instalação iniciará automaticamente" fica na raia do Sistema');
     const rows = m.nodes.filter((n) => /^ETAPA_\d/.test(n.id));
     assert(rows.length === 2 && rows.some((b) => /disco · digital/.test(b.text)), 'etapas como faixas (métodos alternativos na mesma faixa): ' + rows.map((b) => b.text));
@@ -201,14 +204,14 @@ async function scenario(name, label, fn) {
     const r = generate('roblox_celular', 'raias'); common(r);
     assert(/^%% etapa: Etapa 3: Segurança da conta :: /m.test(r.code), '"Etapa 3" não some quando a linha anterior não termina com ponto:\n' + r.code);
     assert(!r.byLabel(/^Etapa 3/), 'título da etapa não vira texto de bloco');
-    assert(/Não usar seu nome real/.test(r.byLabel(/^Informar nome de usuário/).label), 'dica "não usar nome real" dentro do bloco do nome');
-    assert(/Anotar senha/.test(r.byLabel(/^Informar senha/).label), 'dica "anotar senha" dentro do bloco da senha');
-    assert(/idade real/.test(r.byLabel(/^Informar data de nascimento/).label), 'aviso da idade dentro do bloco da data');
+    assert(!/<br/.test(r.byLabel(/^Informar nome de usuário/).label) && r.issues.some((i) => i.level === 'observação' && /nome real/i.test(i.message)), 'dica "não usar nome real" fica na análise (fora da caixa)');
+    assert(!/<br/.test(r.byLabel(/^Informar senha/).label) && r.issues.some((i) => i.level === 'observação' && /anot/i.test(i.message)), 'dica "anotar senha" fica na análise (fora da caixa)');
+    assert(!/<br/.test(r.byLabel(/^Informar data de nascimento/).label) && r.issues.some((i) => i.level === 'observação' && /idade real/i.test(i.message)), 'aviso da idade fica na análise (fora da caixa)');
     assert(![...r.m.nodes.values()].some((n) => /^(Importante|Não usar|Anotar)/.test(n.label)), 'nenhuma dica como atividade');
     assert(r.byLabel(/^Selecionar estilo inicial do avatar$/), '"Gênero: Selecione…" vira "Selecionar…"');
     assert(r.byLabel(/^Começar a jogar$/), '"Comece a jogar" → "Começar a jogar"');
-    assert(r.byLabel(/tocar no ícone de lupa$/), 'ícone com o complemento e 2º verbo no infinitivo');
-    assert(r.byLabel(/^Verificar se desenvolvedor é Roblox/), '"Verificar se…" com o "se"');
+    assert(r.byLabel(/^Navegar pelas recomendações$/) && r.issues.some((i) => i.level === 'observação' && /alternativa do documento: tocar no ícone de lupa/.test(i.message)), 'alternativa "ou tocar no ícone de lupa" preservada na análise (caixa com até 5 palavras)');
+    assert(r.byLabel(/^Verificar desenvolvedor Roblox Corporation$/), '"Verifique se o desenvolvedor é X" → verificação em até 5 palavras');
     assert.strictEqual([...r.m.nodes.values()].filter((n) => /loja de aplicativos/.test(n.label)).length, 1, 'acessar/abrir loja = um passo');
   });
   await scenario('loja_redundante', 'Acessar loja + Abrir loja em sequência viram um passo', () => {
@@ -226,10 +229,10 @@ async function scenario(name, label, fn) {
     const laneOf = (re) => fm.activities.find((a) => re.test(a.label))?.lane;
     return { fin, fm, laneOf, lanes: fm.lanes.map((l) => l.title) };
   };
-  await scenario('func_um_responsavel', 'F1 um responsável: uma raia com o nome dele', () => {
+  await scenario('func_um_responsavel', 'F1 um responsável: organização por etapas (raia única não acrescenta)', () => {
     const { fm, lanes, fin } = F('func_um_responsavel');
-    assert.deepStrictEqual(lanes, ['Técnico']); assert(!fm.handoffs.length, 'sem transferências');
-    assert(fin.issues.some((i) => /Só um responsável/.test(i.message)), 'a Análise informa que há um responsável só');
+    assert.deepStrictEqual(lanes, [], 'sem raias'); assert(!fm.handoffs.length, 'sem transferências');
+    assert(fin.issues.some((i) => /Só há um responsável no documento \("Técnico"\)/.test(i.message)), 'a Análise informa o responsável único e o motivo');
   });
   await scenario('func_dois_responsaveis', 'F2 dois responsáveis: cada atividade na raia de quem faz', () => {
     const { lanes, laneOf, fm } = F('func_dois_responsaveis');
@@ -263,7 +266,8 @@ async function scenario(name, label, fn) {
       const dd = r.functional.activities.find((a) => a.id === d.id);
       assert(dd.condition.negated && dd.condition.state === 'falha', 'expressão normalizada: NÃO internet funciona → falha');
       assert(dd.outcomes.find((o) => o.answer === 'Sim').kind === 'falha' && dd.outcomes.find((o) => o.answer === 'Não').kind === 'encerramento', 'cada resposta associada ao destino e ao tipo de resultado');
-      assert(r.functional.lanes.length === 1 && r.functional.lanes[0].generic, 'sem responsáveis no texto → raia genérica (nada inventado)');
+      assert(r.functional.lanes.length === 0 && !/Responsável não especificado/.test(r.code), 'sem responsáveis no texto → só etapas, sem raia genérica (nada inventado)');
+      assert(r.issues.some((i) => /não identifica responsáveis suficientes/.test(i.message)), 'a análise explica a ausência de raias');
       assert(r.functional.checks.every((c) => c.ok), 'as 14 verificações passam: ' + r.functional.checks.filter((c) => !c.ok).map((c) => c.label + ' ' + c.detail));
     });
 
@@ -280,7 +284,7 @@ async function scenario(name, label, fn) {
       assert(r.has(l, cfg, 'Sim'), 'ligou → configuração inicial');
       const asst = r.byLabel(/^Encaminhar equipamento para assistência/);
       assert(r.has(l, asst, 'Não') && !r.has(asst, cfg), 'falha → assistência e NÃO segue para a configuração');
-      assert(r.m.edges.some((e) => e.from === asst.id && failEnd(r.m.nodes.get(e.to))), 'encaminhamento encerra em "Fim sem conclusão"');
+      assert(r.m.edges.some((e) => e.from === asst.id && isEnd(r.m.nodes.get(e.to))), 'encaminhamento encerra (Fim único)');
     });
 
     await scenario('sem_sucesso_falha', 'aprovado × recusado = uma decisão; a falha não leva às atividades do sucesso', () => {
@@ -292,7 +296,7 @@ async function scenario(name, label, fn) {
       const neg = to(r, d, 'Não');
       assert(/^Solicitar outro meio/.test(neg?.label), 'Não → solicitar outro meio');
       assert(!r.has(neg, r.byLabel(/^Separar produtos/)), 'pagamento recusado NÃO segue para separar produtos');
-      assert(r.m.edges.some((e) => e.from === neg.id && failEnd(r.m.nodes.get(e.to))), 'continuidade não descrita → "Fim sem conclusão" + aviso');
+      assert(r.m.edges.some((e) => e.from === neg.id && isEnd(r.m.nodes.get(e.to))), 'continuidade não descrita → Fim (único) + aviso na análise');
       assert(r.notes.some((w) => /não diz o que acontece depois de "Solicitar outro meio/.test(w)), 'aviso de continuidade não descrita');
       assert(r.functional.lanes.length === 4, '4 raias (cliente, sistema, estoque, transportadora)');
       assert.strictEqual(r.functional.activities.find((a) => a.id === d.id).decision_kind, 'automatizada', 'decisão do sistema = automatizada');
@@ -397,9 +401,9 @@ async function scenario(name, label, fn) {
       assert(r.has(r.byLabel(/^Verificar erro/), r.byLabel(/Não há espaço suficiente\?/)), '"siga o procedimento de solução de problemas" leva à seção de solução de problemas');
       assert(!r.has(to(r, fin, 'Sim'), r.byLabel(/Não há espaço/)), 'solução de problemas NÃO roda depois do sucesso');
       const note = [...r.m.nodes.values()].find((n) => n.type === 'note' && /^Dicas:/.test(n.label));
-      assert(note && /Recomendado: manter console atualizado/.test(note.label) && /Opcional: mover jogos/.test(note.label), 'dicas = nota (recomendado/opcional), não etapas');
+      assert(!note && r.issues.some((i) => i.level === 'observação' && /Recomendado: manter console atualizado/.test(i.message) && /Opcional: mover jogos/.test(i.message)), 'dicas = observação na análise (recomendado/opcional), não etapas nem caixa no desenho');
       assert(!r.byLabel(/^Concluir instalação$/), 'título "4. Concluir a instalação" não vira atividade');
-      assert(/Requisito: o console precisa estar/.test(r.byLabel(/^Tocar em Baixar/).label), 'pré-requisito de estado vira observação');
+      assert(!/<br/.test(r.byLabel(/^Tocar em Baixar/).label) && r.issues.some((i) => i.level === 'observação' && /precisa estar no modo de repouso/.test(i.message)), 'pré-requisito de estado vira observação na análise');
       for (const id of [1, 2, 3, 5, 6, 13]) assert(chk(r, id).ok, `verificação ${id}: ${chk(r, id).detail}`);
     });
 
@@ -410,11 +414,12 @@ async function scenario(name, label, fn) {
       assert(r.has(d, r.byLabel(/^Copiar código Pix/), 'Pix'), 'opção curta "Pix" reconhecida');
       assert(!r.has(r.byLabel(/^Confirmar pagamento/), r.byLabel(/^Copiar código Pix/)), 'cartão não segue para o Pix');
       const env = r.byLabel(/^Enviar comprovante/);
-      assert([/^Confirmar pagamento/, /^Aguardar até três dias/, /^Fazer pagamento no aplicativo/].every((re) => r.has(r.byLabel(re), env)), 'convergência nas atividades comuns');
+      assert([/^Confirmar pagamento/, /^Aguardar até três dias/, /^Pagar no aplicativo/].every((re) => r.has(r.byLabel(re), env)), 'convergência nas atividades comuns');
       const notes = [...r.m.nodes.values()].filter((n) => n.type === 'note').map((n) => n.label);
-      assert.strictEqual(notes.length, 1, 'uma nota só (sem notas sobrepostas)');
-      assert(/(^|<br\/>)Problemas comuns: Se o boleto vencer, gere um novo boleto/.test(notes[0]), 'problema não citado = nota com o texto do documento');
-      assert(/(^|<br\/>)Observações:.*Opcional: cadastrar débito/.test(notes[0]), 'procedimento complementar opcional = nota');
+      assert.strictEqual(notes.length, 0, 'sem notas no desenho (cada elemento com até 5 palavras)');
+      const obs = r.issues.filter((i) => i.level === 'observação').map((i) => i.message);
+      assert(obs.some((o) => /Problemas comuns: Se o boleto vencer, gere um novo boleto/.test(o)), 'problema não citado = observação com o texto do documento');
+      assert(obs.some((o) => /Observações:.*Opcional: cadastrar débito/.test(o)), 'procedimento complementar opcional = observação');
     });
 
     await scenario('sem_metodos_titulos', '"Método 1/2/3" sem anúncio: rótulos e etapa sem números', () => {
@@ -430,7 +435,7 @@ async function scenario(name, label, fn) {
       const ds = [...r.m.nodes.values()].filter((n) => n.type === 'decision');
       assert.strictEqual(ds.length, 1, 'uma decisão, não três encadeadas');
       assert.strictEqual(ds[0].label, 'Qual o valor da despesa?');
-      assert.deepStrictEqual(out(r, ds[0]).map((e) => e.label), ['até R$ 500', 'entre R$ 500 e R$ 5.000', 'acima de R$ 5.000']);
+      assert.deepStrictEqual(out(r, ds[0]).map((e) => e.label), ['até R$ 500', 'R$ 500 a R$ 5.000', 'acima de R$ 5.000']);
       const lanes = out(r, ds[0]).map((e) => r.m.nodes.get(e.to).group).map((g) => r.m.groups.find((x) => x.id === g)?.title);
       assert.deepStrictEqual(lanes, ['Coordenador', 'Gerente', 'Diretor'], 'cada aprovação na raia de quem aprova');
       assert(out(r, ds[0]).every((e) => r.has(r.m.nodes.get(e.to), r.byLabel(/^Realizar reembolso/))), 'as alçadas convergem no reembolso');
@@ -486,18 +491,19 @@ async function scenario(name, label, fn) {
       'sem_metodos', 'sem_metodos2', 'sem_humano_auto', 'sem_neg_conexao', 'sem_neg_equipamento', 'sem_sucesso_falha', 'sem_recuperacao',
       'sem_instalacao_metodos', 'sem_pagamento_formas', 'sem_metodos_titulos', 'sem_multi_alcada', 'sem_linear']) {
       const v = visual(generate(f, 'raias'));
-      assert.strictEqual(v.crossings, 0, f + ': setas que se cruzam');
+      assert.strictEqual(v.crossingsNoEnd, 0, f + ': setas que se cruzam (fora das chegadas ao Fim único)');
       assert.strictEqual(v.through, 0, f + ': setas sobre blocos');
     }
-    // atendimento: 3 raias terminam o fluxo → 3 símbolos de Fim, cada um na sua raia (nenhuma seta longa até o Cliente)
-    const at = generate('atendimento', 'raias');
-    const fins = [...at.m.nodes.values()].filter((n) => n.type === 'end');
-    assert.strictEqual(new Set(fins.map((n) => n.group)).size, fins.length, 'um Fim por raia');
-    assert(at.m.edges.filter((e) => fins.some((f) => f.id === e.to)).every((e) => at.m.nodes.get(e.from).group === at.m.nodes.get(e.to).group), 'cada caminho termina no Fim da própria raia');
+    // um único início e um único fim, mesmo quando várias raias terminam o fluxo
+    for (const f of ['atendimento', 'empresa_reembolso', 'sem_sucesso_falha', 'sem_instalacao_metodos']) {
+      const r = generate(f, 'raias');
+      assert.strictEqual([...r.m.nodes.values()].filter((n) => n.type === 'end').length, 1, f + ': um único Fim');
+      assert.strictEqual([...r.m.nodes.values()].filter((n) => n.type === 'start').length, 1, f + ': um único Início');
+    }
     // "Caso contrário, o atendente informa que a troca não é possível": o ramo Não encerra, não segue para "Escolher novo produto"
     const tr = generate('func_dois_responsaveis', 'raias');
     const inf = tr.byLabel(/^Informar ao cliente/);
-    assert(inf && tr.m.edges.some((e) => e.from === inf.id && tr.m.nodes.get(e.to).type === 'end'), 'ramo negativo termina em Fim sem conclusão');
+    assert(inf && tr.m.edges.some((e) => e.from === inf.id && tr.m.nodes.get(e.to).type === 'end'), 'ramo negativo termina no Fim');
     assert(!tr.has(inf, tr.byLabel(/^Escolher novo produto/)), 'ramo negativo não segue para a troca');
   });
   await scenario('atendimento', 'F3 vários departamentos', () => {
@@ -510,7 +516,7 @@ async function scenario(name, label, fn) {
     const corr = fm.activities.find((a) => /^Corrigir/.test(a.label)), anal = fm.activities.find((a) => /^Analisar/.test(a.label));
     assert(corr.lane === 'Colaborador' && corr.out.some((o) => o.to === anal.id), 'rejeição volta ao colaborador, que corrige e reenvia ao gestor');
     assert(fm.handoffs.some((h) => h.fromLane === 'Colaborador' && h.toLane === 'Gestor' && h.from === corr.id), 'retorno registrado como transferência');
-    const pay = fm.activities.find((a) => /^Realizar pagamento/.test(a.label));
+    const pay = fm.activities.find((a) => /^Pagar\b/.test(a.label));
     assert(pay.conditions.some((c) => /corretos\?/.test(c.question) && c.answer === 'Sim'), 'condição de execução registrada');
     assert(/realiza o pagamento/.test(pay.source), 'referência ao trecho original');
   });
@@ -519,10 +525,10 @@ async function scenario(name, label, fn) {
     assert(fm.activities.find((a) => a.id === 'INICIO').out.length >= 2, 'Início abre duas frentes');
     assert(fm.stages.some((st) => /·/.test(st.title)), 'frentes paralelas na mesma etapa: ' + fm.stages.map((x) => x.title));
   });
-  await scenario('func_sem_responsavel', 'F8 responsáveis não identificados: raia genérica e aviso, nada inventado', () => {
+  await scenario('func_sem_responsavel', 'F8 responsáveis não identificados: só etapas, sem raia genérica, aviso', () => {
     const { lanes, fin } = F('func_sem_responsavel');
-    assert.deepStrictEqual(lanes, ['Responsável não especificado']);
-    assert(fin.issues.some((i) => i.level === 'aviso' && /não diz quem executa/.test(i.message)), 'aviso na Análise');
+    assert.deepStrictEqual(lanes, [], 'sem raias (nada inventado, sem "Responsável não especificado")');
+    assert(fin.issues.some((i) => i.level === 'aviso' && /não identifica responsáveis suficientes/.test(i.message)), 'aviso na Análise');
   });
   await scenario('func_etapas_funcoes', 'F9 etapas e funções distintas (etapas não viram raias)', () => {
     const { lanes, fm, laneOf } = F('func_etapas_funcoes');
@@ -544,12 +550,13 @@ async function scenario(name, label, fn) {
   await scenario('func_recomendacoes_opcionais', 'F11 recomendações, opcionais, explicações e responsáveis fora da lista', () => {
     const text = fs.readFileSync(path.join(dir, 'func_recomendacoes_opcionais.txt'), 'utf8');
     const rep = {};
-    const fin = finalize(heuristicMermaid(text, 'x', 'TD', 'raias', { report: rep }), { text, type: 'raias', sources: rep.sources, content: rep.content });
+    const fin = finalize(heuristicMermaid(text, 'x', 'TD', 'raias', { report: rep }), { text, type: 'raias', sources: rep.sources, content: rep.content, observations: rep.observations });
     const fm = fin.functional, A = fm.activities, act = (re) => A.find((a) => re.test(a.label));
     assert.deepStrictEqual(fm.lanes.map((l) => l.title), ['Síndico', 'Administradora', 'Moradores', 'Conselho fiscal'], 'responsáveis fora da lista fixa (síndico, administradora) e "cabe ao conselho fiscal"');
     assert(!A.some((a) => /recomendado|cópia digital|costuma|cerca de uma hora|pronto/i.test(a.label)), 'recomendação/observação/explicação não viram caixa');
-    assert(act(/^Enviar edital/).notes.some((n) => /recomendado/i.test(n)), 'recomendação vira nota da atividade relacionada');
-    assert(act(/^Arquivar ata/).notes.some((n) => /cópia digital/i.test(n)), '"Importante:" vira nota');
+    const obs = fin.issues.filter((i) => i.level === 'observação').map((i) => i.message);
+    assert(obs.some((n) => /recomendado/i.test(n)) && !act(/^Enviar edital/).notes.length, 'recomendação vai para a análise (fora da caixa)');
+    assert(obs.some((n) => /cópia digital/i.test(n)), '"Importante:" vai para a análise');
     const optD = act(/^Deseja enviar sugestões/), opt = act(/^Enviar sugestões/);
     assert(optD && optD.type === 'decision' && optD.lane === 'Moradores' && opt.category === 'opcional', '"podem enviar" vira escolha opcional na raia dos moradores');
     assert(optD.out.some((o) => o.label === 'Não' && o.to !== opt.id), 'o "Não" da opcional segue em frente');
@@ -559,7 +566,7 @@ async function scenario(name, label, fn) {
     assert(act(/^Apresentar parecer/).stage_id === 'E2' && act(/^Apresentar parecer/).lane_id, 'stage_id e lane_id independentes');
     const st2 = new Set(A.filter((a) => a.stage_id === 'E2').map((a) => a.lane)), sind = new Set(A.filter((a) => a.lane === 'Síndico' && a.stage_id).map((a) => a.stage_id));
     assert(st2.size >= 3 && sind.size >= 3, 'uma etapa com vários responsáveis e um responsável em várias etapas');
-    assert(rep.content.some((c) => c.category === 'recomendação') && rep.content.some((c) => c.category === 'explicativa') && rep.content.some((c) => c.category === 'opcional'), 'conteúdo classificado');
+    assert(rep.content.some((c) => c.category === 'recomendação') && rep.content.some((c) => ['explicativa', 'observação'].includes(c.category)) && rep.content.some((c) => c.category === 'opcional'), 'conteúdo classificado');
     const bad = fm.checks.filter((c) => !c.ok);
     assert.strictEqual(fm.checks.length, 14); assert(!bad.length, 'validação do Funcional sem pendências: ' + bad.map((c) => c.label + ' — ' + c.detail).join('; '));
   });
