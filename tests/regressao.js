@@ -299,6 +299,58 @@ async function t(name, fn) {
     assert(r.by(/CNPJ/) && !r.nodes.some((n) => /cNPJ/.test(n.label)), 'sigla com a caixa do documento: ' + r.by(/cnpj/i)?.label);
   });
 
+  // ---------------------------------------------------------------- 05/12: rótulos (regras gerais, vários assuntos)
+  await t('R01 palavra em -ar depois de "é/está" não é conjugada nem cortada (titular, regular, similar, particular)', () => {
+    const docs = [
+      ['Conta bancária\n1. Informe o número da conta.\n2. Verifique se é o titular da conta.\n3. Confirme a transferência.', /titular/],
+      ['Inspeção\n1. Meça a pressão do pneu.\n2. Se a pressão estiver regular, libere o veículo. Caso contrário, calibre o pneu.\n3. Registre a inspeção.', /regular/],
+      ['Compra\n1. Compare os produtos.\n2. Verifique se o modelo é similar ao anterior.\n3. Finalize a compra.', /similar/],
+      ['Atendimento\n1. Identifique o cliente.\n2. Se o cliente for a titular, libere o acesso. Caso contrário, solicite autorização.\n3. Encerre o atendimento.', /titular/],
+    ];
+    for (const [d, re] of docs) {
+      const r = gen(d);
+      universal(r);
+      assert(r.nodes.some((n) => re.test(n.label)), `palavra preservada (${re}): ` + r.nodes.map((n) => n.label).join(' | '));
+      assert(!r.nodes.some((n) => /\b(titula|regula|simila|particula|mulhe)\b/i.test(n.label)), 'palavra cortada: ' + r.nodes.map((n) => n.label).join(' | '));
+    }
+  });
+
+  await t('R02 "um/uma dos/das X" vira o item no singular (sem "das X" quebrado)', () => {
+    const r = gen('Agendamento\n1. Acesse o portal da clínica.\n2. Escolha um dos horários disponíveis.\n3. Selecione uma das contas bancárias cadastradas.\n4. Selecione uma das sugestões automáticas.\n5. Confirme o agendamento.');
+    universal(r);
+    for (const re of [/^Escolher horário disponível$/, /^Selecionar conta bancária cadastrada$/, /^Selecionar sugestão automática$/]) assert(r.by(re), `${re}: ` + r.nodes.map((n) => n.label).join(' | '));
+    assert(!r.nodes.some((n) => /\b(das|dos)\s+\S+s\b/.test(n.label) && /^(Escolher|Selecionar)\s+d[oa]s/.test(n.label)), 'sem "Selecionar das…"');
+  });
+
+  await t('R03 duas ações separadas por vírgula viram duas atividades; "verbo e verbo" com o mesmo objeto fica junto', () => {
+    const r = gen('Contrato\n1. Avance, leia os termos do contrato.\n2. Clique em Continuar, confira os dados do cliente.\n3. Revise e assine o contrato.\n4. Envie o contrato ao setor jurídico.');
+    universal(r);
+    for (const re of [/^Avançar$/, /^Ler termos do contrato$/, /^Clicar em Continuar$/, /^Conferir dados do cliente$/, /^Revisar e assinar contrato$/]) assert(r.by(re), `${re}: ` + r.nodes.map((n) => n.label).join(' | '));
+    assert(!r.nodes.some((n) => /\b(leia|confira|assine)\b/.test(n.label)), 'verbo no imperativo dentro do rótulo');
+  });
+
+  await t('R04 aberturas ("Pronto,", "Em seguida,", "Feito isso,") e "por favor" saem do rótulo', () => {
+    const r = gen('Cadastro\n1. Acesse, por favor, o portal do fornecedor.\n2. Em seguida, informe o CNPJ da empresa.\n3. Feito isso, salve o cadastro.\n4. Pronto, agora clique em Enviar.');
+    universal(r);
+    for (const re of [/^Acessar portal do fornecedor$/, /^Informar CNPJ da empresa$/, /^Salvar cadastro$/, /^Clicar em Enviar$/]) assert(r.by(re), `${re}: ` + r.nodes.map((n) => n.label).join(' | '));
+    assert(!r.nodes.some((n) => /favor|seguida|feito isso|pronto/i.test(n.label)), 'abertura no rótulo');
+  });
+
+  await t('R05 MAIÚSCULAS de ênfase viram minúsculas; siglas ficam; botão com inicial maiúscula', () => {
+    const r = gen('Matrícula\n1. Acesse a ÁREA DO ALUNO.\n2. Preencha os DADOS PESSOAIS.\n3. Informe o CPF e o CEP.\n4. Escolha o E-MAIL de contato.\n5. Clique em ENVIAR.');
+    universal(r);
+    for (const re of [/^Acessar área do aluno$/, /^Preencher dados pessoais$/, /^Informar CPF e CEP$/, /^Escolher e-mail de contato$/, /^Clicar em Enviar$/]) assert(r.by(re), `${re}: ` + r.nodes.map((n) => n.label).join(' | '));
+  });
+
+  await t('R06 validação final detecta e corrige palavra cortada depois de "é" (qualquer palavra do documento)', () => {
+    const text = 'Processo\n1. Verifique se o documento é original.\n2. Verifique se o cliente é titular.';
+    const code = '%% tipo: raias\nflowchart TD\n  INICIO(["Início"])\n  P1["Verificar se documento é origina"]\n  P2["Verificar se cliente é titula"]\n  FIM(["Fim"])\n  INICIO --> P1\n  P1 --> P2\n  P2 --> FIM';
+    const m = fromMermaid(code);
+    assert(!evaluate(m, { text }).find((c) => c.id === 7).ok, 'detectado');
+    preRender(m, [], { text });
+    assert.deepStrictEqual([m.nodes.get('P1').label, m.nodes.get('P2').label], ['Verificar se documento é original', 'Verificar se cliente é titular']);
+  });
+
   for (const [ok, name] of results) console.log(`${ok} ${name}`);
   console.log(results.every((r) => r[0] === '✔') ? `\n✔ ${results.length} testes de regressão aprovados` : '\n✘ há testes de regressão com falha');
 })();

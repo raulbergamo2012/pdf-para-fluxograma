@@ -16,6 +16,25 @@ Aplicação local que transforma documentações (PDFs do Confluence, manuais, p
 
 Não há `npm install`: o projeto não tem dependências, e o Mermaid e o pdf.js já estão em `public/vendor`. Tudo funciona sem internet.
 
+## Novidades da versão 4.1.2: rótulos corretos em qualquer documento
+
+Correções gerais (valem para qualquer PDF; o guia do Gmail foi só um dos testes):
+
+- **Palavra cortada depois de "é/está":** "Verifique se é o titular" virava "Verificar se é titula" — qualquer palavra
+  em -ar/-er/-ir depois de um verbo já conjugado (titular, regular, similar, particular) ou logo depois de artigo
+  ("a mulher", "o lugar") era tratada como verbo e "conjugada". Agora só o verbo da condição é conjugado. A validação
+  final também detecta e corrige esse tipo de corte (a palavra do documento com uma letra a mais).
+- **"Um/uma dos/das X":** "Selecione uma das sugestões automáticas" virava "Selecionar das sugestões automáticas";
+  agora "Selecionar sugestão automática" ("Escolha um dos horários disponíveis" → "Escolher horário disponível").
+- **Duas ações numa frase:** "Clique em Avançar, leia a Política de Privacidade" vira duas atividades ("Clicar em
+  Avançar" → "Ler Política de Privacidade"); "Avance, leia…" também. "Revise e assine o contrato" (mesmo objeto)
+  fica junto: "Revisar e assinar contrato" — o segundo verbo também vai para o infinitivo.
+- **Aberturas sem ação:** "Pronto,", "Agora,", "Em seguida,", "Feito isso," e "por favor" saem do rótulo — antes
+  "Feito isso, salve o cadastro" e "Pronto, clique em Enviar" chegavam a sumir do fluxo.
+- **MAIÚSCULAS de ênfase:** "Acesse a PÁGINA DE CADASTRO" → "Acessar página de cadastro"; siglas ficam (CPF, CNPJ,
+  PIX, PDF…); nome de botão fica com inicial maiúscula ("Clique em ENVIAR" → "Clicar em Enviar").
+- Esquema 7 (resultados anteriores são refeitos ao abrir) e identificador **TESTE 05/12 · 2** no cabeçalho.
+
 ## Novidades da versão 4.1.1: atualização geral (garantir que você está usando a versão nova)
 
 Nenhuma regra do fluxograma mudou nesta versão: ela só garante que o que você vê é o código mais recente.
