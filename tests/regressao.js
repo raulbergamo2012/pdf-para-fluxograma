@@ -351,6 +351,20 @@ async function t(name, fn) {
     assert.deepStrictEqual([m.nodes.get('P1').label, m.nodes.get('P2').label], ['Verificar se documento é original', 'Verificar se cliente é titular']);
   });
 
+  await t('R07 "e a Política de Privacidade", "e senha de acesso": substantivo depois de "e" não vira verbo', () => {
+    const r = gen('Acesso\n1. Clique em Avançar, leia os Termos de Serviço e a Política de Privacidade.\n2. Informe o usuário e a senha de acesso.\n3. Preencha o formulário e a ficha de inscrição.\n4. Clique em Entrar.');
+    universal(r);
+    assert(!r.nodes.some((n) => /pol[ií]ticar|senhar|fichar/i.test(n.label)), 'substantivo conjugado: ' + r.nodes.map((n) => n.label).join(' | '));
+    assert(r.by(/^Ler Termos de Serviço/) && r.by(/^Informar usuário e senha/) && r.by(/^Preencher formulário/), r.nodes.map((n) => n.label).join(' | '));
+  });
+
+  await t('R08 verbo que se completa sozinho + outra ação vira duas atividades; mesmo objeto fica junto', () => {
+    const r = gen('Termos\n1. Avance e leia a Política de Privacidade e os Termos de Serviço.\n2. Aguarde e confira o e-mail de confirmação recebido.\n3. Revise e assine o contrato de prestação de serviços.\n4. Envie o contrato.');
+    universal(r);
+    for (const re of [/^Avançar$/, /^Ler Política de Privacidade$/, /^Aguardar$/, /^Conferir e-mail de confirmação/, /^Revisar e assinar contrato/]) assert(r.by(re), `${re}: ` + r.nodes.map((n) => n.label).join(' | '));
+    assert(!r.nodes.some((n) => /\bPolítica$/.test(n.label)), 'nome cortado no meio ("…ler Política")');
+  });
+
   for (const [ok, name] of results) console.log(`${ok} ${name}`);
   console.log(results.every((r) => r[0] === '✔') ? `\n✔ ${results.length} testes de regressão aprovados` : '\n✘ há testes de regressão com falha');
 })();

@@ -16,6 +16,19 @@ Aplicação local que transforma documentações (PDFs do Confluence, manuais, p
 
 Não há `npm install`: o projeto não tem dependências, e o Mermaid e o pdf.js já estão em `public/vendor`. Tudo funciona sem internet.
 
+## Novidades da versão 4.1.3: mais correções gerais de rótulos
+
+- **Substantivo depois de "e" não vira verbo:** "leia os Termos de Serviço e a Política de Privacidade" gerava
+  "Políticar de Privacidade"; o mesmo valia para "e a senha de acesso", "e a ficha de inscrição". Agora, depois de
+  "e", só vira verbo uma palavra que é verbo de fato (e nunca um nome com maiúscula).
+- **Verbo que se completa sozinho + outra ação:** "Avance e leia a Política de Privacidade" → "Avançar" + "Ler
+  Política de Privacidade" (antes "Avançar e ler Política", cortado no meio do nome). Vale para avançar, continuar,
+  aguardar, voltar, prosseguir, concluir… "Revise e assine o contrato" (mesmo objeto) continua junto.
+- **Encurtar sem perder o principal:** para caber em 5 palavras, primeiro sai o complemento do fim ("Informar
+  usuário e senha de acesso" → "Informar usuário e senha"), nunca o complemento de nomes como "data de nascimento" ou
+  "número de série".
+- Esquema 8 e identificador **TESTE 05/12 · 3** no cabeçalho.
+
 ## Novidades da versão 4.1.2: rótulos corretos em qualquer documento
 
 Correções gerais (valem para qualquer PDF; o guia do Gmail foi só um dos testes):
