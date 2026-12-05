@@ -48,7 +48,7 @@
       </span>
       <span class="brand-text">
         <strong>PDF para Fluxograma</strong>
-        <small><span id="brandSub">Processamento local</span> · <b id="verBadge" title="Versão do gerador em uso">v—</b></small>
+        <small><span id="brandSub">Processamento local</span> · <b id="verBadge" title="Versão do gerador em uso">v—</b> <span id="testTag" class="test-tag" hidden></span></small>
       </span>
     </a>
     <span class="spacer"></span>
@@ -139,9 +139,9 @@
             <span class="q-text"><small>Qualidade</small><b id="qualityGrade">—</b></span>
             <strong id="qualityScore">—</strong>
           </div>
-          <button class="btn-outline" id="btnReanalyze" title="Analisa o documento de novo com a versão atual do gerador (nada é reaproveitado)">
+          <button class="btn-outline" id="btnReanalyze" title="Processa o documento do zero com a versão atual (ignora histórico e cache)">
             <svg viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg>
-            Nova análise
+            Gerar novamente
           </button>
           <button class="btn-outline" id="btnBack">
             <svg viewBox="0 0 24 24"><path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V20h5v-6h4v6h5V9.5"/></svg>
@@ -352,6 +352,17 @@
           </details>
         </section>
       </div>
+
+      <section class="set-diag">
+        <h3>Versão e diagnóstico</h3>
+        <p class="muted small">De onde o app está sendo servido e com quais arquivos. Se algo aqui não bater com a versão
+          esperada, feche todas as janelas pretas e abra o INICIAR.bat da pasta correta.</p>
+        <pre id="diagBox" class="diag-box">carregando…</pre>
+        <div class="diag-actions">
+          <button type="button" class="btn-outline sm" id="btnDiagCopy">Copiar diagnóstico</button>
+          <button type="button" class="btn-outline sm" id="btnPurgeOld">Remover resultados de versões antigas</button>
+        </div>
+      </section>
 
       <footer class="set-foot">
         <button value="cancel" class="btn-outline">Cancelar</button>

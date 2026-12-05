@@ -44,7 +44,8 @@ refreshEngine();
 /** o que identifica o gerador usado num resultado (vai na resposta da API e no console) */
 function engineInfo(extra = {}) {
   refreshEngine();
-  return { app: V.appVersion(), schema: V.SCHEMA_VERSION, build: ENGINE.build, serverVersion: VERSION, serverStale: V.appVersion() !== VERSION, dir: APP_DIR, ...extra };
+  const b = V.buildInfo();
+  return { app: V.appVersion(), schema: V.SCHEMA_VERSION, build: ENGINE.build, serverVersion: VERSION, serverStale: V.appVersion() !== VERSION, dir: APP_DIR, branch: b.branch, commit: b.commit, testTag: b.testTag, ...extra };
 }
 
 const ROOT = __dirname;
@@ -56,6 +57,7 @@ const PORT = Number(process.env.PORT) || 3210;
 const VERSION = require('./package.json').version;
 const BUILD = require('./package.json').build || '';
 const APP_DIR = __dirname;
+const STARTED_AT = Date.now();
 const HOST = '127.0.0.1'; // só aceita conexões desta máquina
 
 // ---------------------------------------------------------------- config
@@ -260,7 +262,7 @@ async function apiGenerate(body) {
       prompt: r.provider === 'regras' ? 'nenhum (modo Regras)' : V.promptId(aiType, buildSystemPrompt(direction, aiType)),
       type, genId, generatedAt: new Date().toISOString(),
     });
-    console.log(`  ▸ Gerado [${genId}] tipo=${type} · gerador=${r.provider}${r.model ? '/' + r.model : ''} · prompt=${engine.prompt} · versão ${engine.app} · esquema ${engine.schema} · motor ${engine.build}${engine.serverStale ? ' · ATENÇÃO: janela do servidor é da versão ' + VERSION + ' (feche e abra o INICIAR.bat)' : ''}`);
+    console.log(`  ▸ Gerado [${genId}] tipo=${type} · gerador=${r.provider}${r.model ? '/' + r.model : ''} · prompt=${engine.prompt} · versão ${engine.app} · branch ${engine.branch} · commit ${engine.commit} · esquema ${engine.schema} · motor ${engine.build} · pasta ${APP_DIR}${engine.serverStale ? ' · ATENÇÃO: janela do servidor é da versão ' + VERSION + ' (feche e abra o INICIAR.bat)' : ''}`);
     return { ...r, code: fin.code, type, auto, autoReason: pick.reason, issues, structure: summary(fin.model), functional: fin.functional || null, engine, notes: undefined, sources: undefined, content: undefined, observations: undefined, durationMs: Date.now() - started };
   };
   const viaRegras = (warning) => {
@@ -353,6 +355,14 @@ const ROUTES = {
   'GET /api/config': async () => publicConfig(loadConfig()),
   'GET /api/status': async () => detectStatus(loadConfig()),
   'GET /api/version': async () => ({ app: 'fluxograma-pdf', version: VERSION, build: BUILD, dir: APP_DIR, engine: engineInfo() }),
+  // diagnóstico completo: de onde o app está sendo servido e com quais arquivos (compare as impressões digitais com o GitHub)
+  'GET /api/diagnostico': async () => ({
+    app: 'fluxograma-pdf', ...engineInfo(), build: BUILD, engineBuild: ENGINE.build, buildInfo: V.buildInfo(),
+    pid: process.pid, node: process.versions.node, port: server.address()?.port, startedAt: new Date(STARTED_AT).toISOString(),
+    engineLoadedAt: new Date(ENGINE.loadedAt).toISOString(), engineReloads: ENGINE.reloads, assetVersion: `${V.appVersion()}-${publicStamp()}`,
+    files: Object.fromEntries(['package.json', 'server.js', 'lib/heuristic.js', 'lib/pipeline.js', 'lib/prerender.js', 'lib/prompt.js', 'lib/version.js', 'public/app.js', 'public/index.html', 'public/swimlane.mjs'].map((f) => [f, V.fileHash(f)])),
+    resultCache: 'nenhum (cada envio é processado do zero)',
+  }),
   // uma versão nova pede para esta (antiga) sair da porta; o servidor só aceita conexões deste computador (127.0.0.1)
   'POST /api/shutdown': async () => { setTimeout(() => { console.log('\n  Uma versão mais nova do app foi aberta. Encerrando esta.'); process.exit(0); }, 150); return { ok: true }; },
   'POST /api/config': async (body) => publicConfig(saveConfig(body)),
@@ -393,7 +403,12 @@ function openBrowser(url) {
     console.error(`Node.js 18 ou superior é necessário (você tem ${process.versions.node}). Baixe em https://nodejs.org`);
     process.exit(1);
   }
-  console.log(`\n  PDF para Fluxograma — servidor local · versão ${VERSION}${BUILD ? ' (' + BUILD + ')' : ''}\n  Pasta: ${APP_DIR}\n`);
+  const bi = V.buildInfo();
+  console.log(`\n  ================================================================`);
+  console.log(`   PDF para Fluxograma — versão ${VERSION}${BUILD ? ' (' + BUILD + ')' : ''} · esquema ${V.SCHEMA_VERSION}`);
+  console.log(`   Branch ${bi.branch} · commit ${bi.commit} (${bi.source}) · motor ${ENGINE.build}${bi.testTag ? ' · identificador: ' + bi.testTag : ''}`);
+  console.log(`   Pasta: ${APP_DIR}`);
+  console.log(`  ================================================================\n`);
   await ensureVendor();
   const port = await choosePort(PORT);
   if (port === null) return;            // esta mesma versão já está aberta: só abriu o navegador
@@ -442,8 +457,12 @@ async function choosePort(port) {
   for (let i = 0; i < 10; i++) { if (await portFree(port)) return port; await new Promise((r) => setTimeout(r, 250)); }
   for (let p = port + 1; p < port + 20; p++) {
     if (await portFree(p)) {
-      console.log(`  ⚠ Não foi possível fechar a versão antiga. Abrindo esta versão em http://localhost:${p}`);
-      console.log('    Dica: feche a janela preta da versão antiga para voltar a usar a porta padrão.');
+      console.log(`\n  ##################################################################`);
+      console.log(`   ⚠ ATENÇÃO: a porta ${port} continua com OUTRO programa/versão antiga do app.`);
+      console.log(`     Esta versão (${VERSION}) abre em http://localhost:${p}`);
+      console.log(`     NÃO use abas ou favoritos de http://localhost:${port}: eles mostram a versão antiga.`);
+      console.log(`     Feche as outras janelas pretas (ou reinicie o computador) e abra o INICIAR.bat de novo.`);
+      console.log(`  ##################################################################\n`);
       return p;
     }
   }

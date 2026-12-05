@@ -590,3 +590,10 @@ body.on-home .topbar .sq-btn { background: rgba(255, 255, 255, .72); -webkit-bac
 .stale-note button { margin-left: 8px; }
 .app-banner { position: sticky; top: 0; z-index: 50; padding: 10px 16px; background: #fdecea; border-bottom: 1px solid #f5b5ad; color: #7a1f14; font-size: 14px; text-align: center; }
 .app-banner button { margin-left: 10px; }
+
+/* v4.1.1: identificador de teste (temporário) e diagnóstico da versão */
+.test-tag { margin-left: 6px; padding: 1px 7px; border-radius: 999px; background: #d63384; color: #fff; font-weight: 700; font-size: 11px; letter-spacing: .02em; }
+.set-diag { padding: 0 24px 8px; }
+.set-diag h3 { margin: 14px 0 4px; font-size: 14px; }
+.diag-box { max-height: 220px; overflow: auto; background: #f4f7f9; border: 1px solid #dde5ea; border-radius: 8px; padding: 10px; font-size: 11.5px; line-height: 1.45; white-space: pre-wrap; }
+.diag-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 8px; }

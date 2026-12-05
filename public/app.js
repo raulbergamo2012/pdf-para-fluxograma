@@ -45,8 +45,9 @@ function toast(msg, ms = 3600) {
   clearTimeout(toast._t); toast._t = setTimeout(() => (t.hidden = true), ms);
 }
 async function api(path, body) {
-  const res = await fetch(path, body === undefined ? {} : {
-    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+  // sempre direto do servidor (nunca do cache do navegador)
+  const res = await fetch(path, body === undefined ? { cache: 'no-store' } : {
+    method: 'POST', cache: 'no-store', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
   });
   const data = await res.json().catch(() => ({ error: 'Resposta inválida do servidor local.' }));
   if (!res.ok) throw new Error(data.error || 'Erro no servidor local.');
@@ -391,10 +392,11 @@ async function generateAndValidate(src, mermaidReady, forceProvider, type = pref
   const engine = st ? (st.provider === 'regras' ? 'modo Regras' : `${MODE_NAMES[st.provider]} · ${st.model}`) : '';
   setStep('ai', `${src.words.toLocaleString('pt-BR')} palavras · ${engine}`);
   // cada envio é uma análise NOVA (o servidor não guarda resultados; o identificador prova que não houve reuso)
-  const res = await api('/api/generate', { text: src.text, title: src.title, provider: forceProvider, type, nonce: uid() });
+  console.info(`[Fluxograma] novo processamento de "${src.title}" (${src.text.length} caracteres) — nada é reaproveitado do histórico.`);
+  const res = await api('/api/generate', { text: src.text, title: src.title, provider: forceProvider, type, nonce: uid(), force: true });
   if (res.engine) {
     state.engine = { ...(state.engine || {}), ...res.engine };
-    console.info(`[Fluxograma] geração ${res.engine.genId} · versão ${res.engine.app} · esquema ${res.engine.schema} · motor ${res.engine.build}\n  tipo: ${res.engine.type}\n  gerador: ${res.engine.generator}\n  prompt: ${res.engine.prompt}`);
+    console.info(`[Fluxograma] geração ${res.engine.genId} · versão ${res.engine.app} · branch ${res.engine.branch} · commit ${res.engine.commit} · esquema ${res.engine.schema} · motor ${res.engine.build}\n  tipo: ${res.engine.type}\n  gerador: ${res.engine.generator}\n  prompt: ${res.engine.prompt}\n  pasta: ${res.engine.dir}`);
     checkVersions(res.engine);
   }
   let { code, provider, model } = res;
@@ -522,12 +524,34 @@ async function reanalyze(item = state.current, { auto = false } = {}) {
     updateItem(item.id, item);
     console.info(`[Fluxograma] nova análise de "${item.title}": ${before === item.code ? 'código igual ao anterior' : 'código diferente do anterior'} (geração ${fresh.engine?.genId || '?'}).`);
     await openItem(item);
-    toast(auto ? `Reanalisado com a versão ${fresh.engine?.app || ''}.` : 'Nova análise concluída.');
+    toast(auto ? `Reanalisado com a versão ${fresh.engine?.app || ''}.` : `Gerado novamente com a versão ${fresh.engine?.app || ''} (geração ${fresh.engine?.genId || ''}).`);
   } catch (e) {
     delete item.reanalyzing;
     toast('⚠️ ' + e.message, 6000);
     await openItem(item);
   } finally { setBusy(false); }
+}
+/** diagnóstico da versão (Configurações): servidor, pasta, branch/commit, arquivos, página e histórico */
+async function loadDiagnostics() {
+  const box = $('#diagBox');
+  if (!box) return;
+  try {
+    const d = await api('/api/diagnostico');
+    const page = document.querySelector('meta[name="asset-version"]')?.content || '?';
+    const hist = loadHistory();
+    const old = hist.filter((it) => (it.schema || 0) < d.schema).length;
+    box.textContent = [
+      `Versão: ${d.app} (${d.build}) · esquema ${d.schema}${d.testTag ? ' · identificador ' + d.testTag : ''}`,
+      `Branch: ${d.branch} · commit ${d.commit} (origem: ${d.buildInfo?.source})`,
+      `Pasta servida: ${d.dir}`,
+      `Servidor: porta ${d.port} · processo ${d.pid} · Node ${d.node} · iniciado ${new Date(d.startedAt).toLocaleString('pt-BR')}`,
+      `Motor: ${d.engineBuild} · carregado ${new Date(d.engineLoadedAt).toLocaleString('pt-BR')} · recargas ${d.engineReloads}${d.serverStale ? ' · ATENÇÃO: janela do servidor desatualizada' : ''}`,
+      `Arquivos da página: ${page}${page !== d.assetVersion ? '  ≠ servidor ' + d.assetVersion + ' → RECARREGUE A PÁGINA' : '  (iguais aos do servidor)'}`,
+      `Cache de resultados: ${d.resultCache}`,
+      `Histórico: ${hist.length} resultado(s), ${old} de versões antigas`,
+      `Impressões digitais:`, ...Object.entries(d.files).map(([f, h]) => `  ${f}  ${h}`),
+    ].join('\n');
+  } catch (e) { box.textContent = 'Não foi possível ler o diagnóstico: ' + e.message + ' (a janela do servidor pode ser de uma versão antiga).'; }
 }
 /** a página aberta ou a janela do servidor são de outra versão? → aviso fixo no topo */
 function checkVersions(eng) {
@@ -965,7 +989,7 @@ function renderAnalysis() {
         <dt>Criado em</dt><dd>${new Date(item.createdAt).toLocaleString('pt-BR')}</dd>
       </dl>
       <div class="a-actions">
-        <button class="btn-outline sm" id="btnRegen">↻ Nova análise do documento</button>
+        <button class="btn-outline sm" id="btnRegen">↻ Gerar novamente (ignora histórico e cache)</button>
         ${item.provider === 'regras' ? '<button class="btn-outline sm" data-open-settings>Conectar uma IA</button>' : ''}
       </div>
     </div>`;
@@ -1446,14 +1470,31 @@ function init() {
     $('#verBadge').title = `Versão do gerador em uso · pasta do app: ${v.dir || '?'}`;
     $('#brandHome').title = 'PDF para Fluxograma · ' + txt;
     $('#verBadge').textContent = 'v' + (v.engine?.app || v.version);
+    if (v.engine?.testTag) { $('#testTag').textContent = v.engine.testTag; $('#testTag').hidden = false; }
     if (v.engine) {
       state.engine = v.engine;
-      console.info(`[Fluxograma] página ${PAGE_VERSION || '?'} · gerador ${v.engine.app} · esquema ${v.engine.schema} · motor ${v.engine.build} · pasta ${v.dir}`);
+      console.info(`[Fluxograma] página ${PAGE_VERSION || '?'} (arquivos ${document.querySelector('meta[name="asset-version"]')?.content || '?'}) · gerador ${v.engine.app} · branch ${v.engine.branch} · commit ${v.engine.commit} · esquema ${v.engine.schema} · motor ${v.engine.build}${v.engine.testTag ? ' · identificador ' + v.engine.testTag : ''} · pasta ${v.dir}`);
+      // resultados de versões anteriores no histórico: refeitos ao abrir (com texto guardado) ou removíveis em Configurações
+      const old = loadHistory().filter((it) => (it.schema || 0) < v.engine.schema);
+      if (old.length) console.info(`[Fluxograma] ${old.length} resultado(s) do histórico são de versões anteriores (esquema < ${v.engine.schema}): serão refeitos ao abrir ou podem ser removidos em Configurações.`);
       checkVersions(v.engine);
       if (state.current) staleCheck(state.current);
     }
   }).catch(() => {});
   $('#btnReanalyze').onclick = () => reanalyze(state.current);
+  $('#btnSettings').addEventListener('click', loadDiagnostics);
+  $('#btnDiagCopy').onclick = async () => { try { await navigator.clipboard.writeText($('#diagBox').textContent); toast('Diagnóstico copiado.'); } catch { toast('Selecione o texto e copie manualmente.'); } };
+  $('#btnPurgeOld').onclick = () => {
+    const cur = state.engine?.schema || 0;
+    const all = loadHistory();
+    const old = all.filter((it) => (it.schema || 0) < cur);
+    if (!old.length) { toast('Não há resultados de versões antigas no histórico.'); return; }
+    if (!confirm(`Remover ${old.length} resultado(s) gerados por versões anteriores? Os demais continuam no histórico.`)) return;
+    saveHistory(all.filter((it) => (it.schema || 0) >= cur)); renderHistory();
+    if (state.current && (state.current.schema || 0) < cur) showHome();
+    toast(`${old.length} resultado(s) antigo(s) removido(s).`);
+    loadDiagnostics();
+  };
   // envio de arquivo
   const dz = $('#dropzone');
   const pick = () => { if (!state.busy) $('#fileInput').click(); };

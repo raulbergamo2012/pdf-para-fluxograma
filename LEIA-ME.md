@@ -16,6 +16,32 @@ Aplicação local que transforma documentações (PDFs do Confluence, manuais, p
 
 Não há `npm install`: o projeto não tem dependências, e o Mermaid e o pdf.js já estão em `public/vendor`. Tudo funciona sem internet.
 
+## Novidades da versão 4.1.1: atualização geral (garantir que você está usando a versão nova)
+
+Nenhuma regra do fluxograma mudou nesta versão: ela só garante que o que você vê é o código mais recente.
+
+- **INICIAR.bat encerra servidores antigos:** antes de abrir, fecha qualquer servidor Node do app nas portas
+  3210–3229 (de qualquer cópia da pasta). Antes, uma janela antiga presa na porta 3210 fazia a versão nova abrir em
+  outra porta — e abas/favoritos de `localhost:3210` continuavam mostrando a versão antiga.
+- **Identificador de teste visível:** selo rosa **TESTE 05/12** ao lado de **v4.1.1** no cabeçalho (temporário;
+  definido em `build.json` → `testTag`). Se ele não aparece, você não está na versão nova.
+- **Diagnóstico** (⚙️ Configurações → "Versão e diagnóstico"): versão, esquema, branch e commit, **pasta servida**,
+  porta e processo do servidor, motor carregado, se os arquivos da página são os do servidor, cache de resultados
+  (nenhum), histórico e as impressões digitais dos arquivos principais (comparáveis com o GitHub). Botão "Copiar
+  diagnóstico". Também em `http://localhost:3210/api/diagnostico`.
+- **Esquema 6:** todos os resultados das versões anteriores são tratados como antigos — refeitos ao abrir (se o texto
+  estiver guardado) ou removíveis com "Remover resultados de versões antigas" (Configurações).
+- **Gerar novamente:** botão no topo do resultado — processa o documento do zero, ignorando histórico e cache.
+- **Console e janela preta:** versão, branch, commit, esquema, motor, identificador, gerador, prompt e pasta a cada
+  abertura e a cada geração. Pedidos ao servidor nunca usam o cache do navegador.
+
+### Como confirmar que não é um resultado antigo
+- Cabeçalho: **v4.1.1** + **TESTE 05/12**.
+- Abaixo do título do resultado: "Gerado com a versão 4.1.1 · esquema 6 · … · geração <código>" (o código muda a
+  cada geração).
+- Atenção: o mesmo PDF gerado duas vezes na MESMA versão dá a mesma imagem (o modo Regras é determinístico). Para
+  saber se a versão mudou, compare com uma imagem exportada antes da atualização — ou olhe o selo e o carimbo.
+
 ## Novidades da versão 4.1.0: o resultado sempre vem da versão atual (motor recarregável, versões e reanálise)
 
 **Por que um PDF podia sair igual depois de atualizar:** o servidor (janela preta) carrega as regras `lib/*.js` e o

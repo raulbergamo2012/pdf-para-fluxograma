@@ -77,6 +77,17 @@ const MANDATORY = [
       assert(/Gerado \[/.test(srv.log()), 'registro no console do servidor');
     });
 
+    await t('diagnóstico informa versão, branch, commit, pasta servida e impressões digitais', async () => {
+      const d = await (await fetch(`http://127.0.0.1:${port}/api/diagnostico`)).json();
+      const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
+      assert.strictEqual(d.app, pkg.version, 'versão');
+      assert.strictEqual(path.resolve(d.dir), path.resolve(ROOT), 'pasta servida: ' + d.dir);
+      assert(d.branch && d.branch !== '?' && d.commit && d.commit !== '?', 'branch/commit: ' + JSON.stringify(d.buildInfo));
+      assert(/^[0-9a-f]{12}$/.test(d.files['public/app.js']) && /^[0-9a-f]{12}$/.test(d.files['lib/heuristic.js']), 'impressões digitais');
+      const crypto = require('crypto');
+      assert.strictEqual(d.files['server.js'], crypto.createHash('sha256').update(fs.readFileSync(path.join(ROOT, 'server.js'))).digest('hex').slice(0, 12), 'impressão do server.js confere com o disco');
+    });
+
     await t('arquivos da tela com "?v=" e sem cache', async () => {
       const res = await fetch(`http://127.0.0.1:${port}/`);
       const html = await res.text();
