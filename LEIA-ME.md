@@ -16,6 +16,32 @@ Aplicação local que transforma documentações (PDFs do Confluence, manuais, p
 
 Não há `npm install`: o projeto não tem dependências, e o Mermaid e o pdf.js já estão em `public/vendor`. Tudo funciona sem internet.
 
+## Novidades da versão 4.2.0: Fluxograma Funcional — responsabilidades, verificações, símbolos e resultado final
+
+Regras gerais (valem para qualquer PDF):
+
+- **Decisões opcionais só com marca no texto:** opcional, se desejar, caso queira, pode pular, se necessário, se
+  aplicável, quando solicitado. "Você também pode digitar/preencher/informar/selecionar/confirmar/avançar…" fica como
+  atividade obrigatória (antes virava "Deseja…?"). A validação final desfaz qualquer "Deseja/Precisa…?" sem essas
+  marcas. "Se aplicável" e "quando solicitado" viram "Precisa…?" — e "Se aplicável, anexe…" não some mais.
+- **Verificação sem bifurcação = ação clara, sem "se":** "Verificar se os dados estão corretos" → "Conferir dados";
+  "Validar se o usuário é autorizado" → "Confirmar autorização"; "Confira se o projetor está funcionando" → "Conferir
+  funcionamento do projetor". Com caminhos diferentes: losango "Dados estão corretos?" com Sim/Não. "O almoxarife
+  confere se a carga está completa" não é mais lido como condição.
+- **Paralelogramo só para entrada/saída explícita de dados** (arquivo/documento que entra ou sai: "Anexar
+  comprovante", "Gerar relatório", "Emitir nota fiscal"). Tarefas do participante (digitar, preencher, informar,
+  selecionar) ficam em retângulo.
+- **Fases com nome:** "Etapa 2: Preenchimento" aparece como "Preenchimento"; fase sem nome ("Etapa 1") continua
+  numerada e a análise registra a limitação (nenhum nome é inventado).
+- **Resultado final:** quando o documento informa o resultado ("Pronto! Sua conta foi criada"), ele aparece como o
+  último bloco antes do Fim ("Conta criada"). Sem resultado no documento, nada é inventado. "Sua conta foi criada"
+  não vira mais a atividade "Suar conta…".
+- **Raias:** responsáveis reais com as passagens de responsabilidade visíveis; sem responsáveis suficientes, o
+  resultado continua como "Funcional simplificado (por etapas)".
+- **Validação antes de desenhar: 23 critérios** (novos: nenhuma condição dentro de retângulo; mudanças de
+  responsabilidade visíveis; resultado final documentado representado).
+- Prompt da IA (Funcional) com as mesmas regras. Esquema 9; identificador **TESTE 05/12 · 4**.
+
 ## Novidades da versão 4.1.3: mais correções gerais de rótulos
 
 - **Substantivo depois de "e" não vira verbo:** "leia os Termos de Serviço e a Política de Privacidade" gerava

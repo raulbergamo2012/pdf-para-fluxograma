@@ -25,7 +25,7 @@ function gen(raw, title = 'Documento') {
 /** regras que valem para TODO resultado */
 function universal(r) {
   const pre = r.functional?.prerender || [];
-  assert.strictEqual(pre.length, 20, 'validação antes de desenhar com 20 critérios');
+  assert.strictEqual(pre.length, 23, 'validação antes de desenhar com 23 critérios');
   const bad = pre.filter((c) => !c.ok && c.id !== 11);
   assert(!bad.length, 'critérios reprovados: ' + bad.map((c) => `${c.id} ${c.detail}`).join(' | '));
   // cobertura: toda instrução do documento está no fluxo, na análise com motivo, ou foi descartada com motivo
@@ -87,8 +87,9 @@ async function t(name, fn) {
     const r = gen(`Instalação da impressora\n\n1. Ligue a impressora.\n2. Verifique se o cabo USB está conectado.\n3. Instale o driver no computador.\n4. Imprima uma página de teste.`);
     universal(r);
     assert(!r.nodes.some((n) => n.type === 'decision'), 'nenhum losango sem desvio no documento');
-    const v = r.by(/^Verificar/);
-    assert(v && v.type === 'process', 'verificação como atividade: ' + v?.label);
+    const v = r.by(/^Confirmar cabo USB conectado$/);
+    assert(v && v.type === 'process', 'verificação como atividade, sem "se": ' + r.nodes.map((n) => n.label).join(' | '));
+    assert(!r.nodes.some((n) => n.type !== 'decision' && /\bse\b/.test(n.label)), 'condição dentro de retângulo');
   });
 
   await t('06 ação opcional → Sim faz a atividade, Não segue, e os dois reconvergem', () => {
@@ -149,12 +150,11 @@ async function t(name, fn) {
     assert(pre.criteria.find((c) => c.id === 14).fixed, 'registrada como corrigida');
   });
 
-  await t('10 entrada de dados → paralelogramo, de forma consistente', () => {
-    const r = gen(`Abertura de conta\n\n1. O cliente acessa o aplicativo do banco.\n2. O cliente informa o CPF.\n3. O cliente preenche os dados pessoais.\n4. O sistema valida as informações.\n5. O cliente cria a senha de acesso.`);
+  await t('10 entrada e saída de dados → paralelogramo só para E/S explícita; tarefas em retângulo', () => {
+    const r = gen(`Reembolso\n\n1. O colaborador anexa o comprovante da despesa.\n2. O colaborador informa o valor gasto.\n3. O sistema valida as informações.\n4. O sistema gera o relatório de reembolso.\n5. O gestor aprova o reembolso.`);
     universal(r);
-    for (const re of [/^Informar CPF/, /^Preencher dados pessoais/]) assert.strictEqual(r.by(re)?.type, 'io', 'entrada de dados em paralelogramo: ' + r.by(re)?.label);
-    assert.strictEqual(r.by(/^Validar informações/)?.type, 'process', 'ação do sistema em retângulo');
-    assert.strictEqual(r.by(/^Acessar aplicativo/)?.type, 'process', 'ação comum em retângulo');
+    for (const re of [/^Anexar comprovante/, /^Gerar relatório/]) assert.strictEqual(r.by(re)?.type, 'io', 'entrada/saída explícita em paralelogramo: ' + r.by(re)?.label);
+    for (const re of [/^Informar valor/, /^Validar informações/, /^Aprovar reembolso/]) assert.strictEqual(r.by(re)?.type, 'process', 'tarefa em retângulo: ' + r.by(re)?.label);
   });
 
   await t('11 fases diferentes → cada atividade na sua etapa, sem estado inventado', () => {
@@ -189,10 +189,10 @@ async function t(name, fn) {
     assert(!left.length, 'tudo corrigido: ' + JSON.stringify(pre.criteria.filter((c) => !c.ok)));
     const labels = [...m.nodes.values()].map((n) => n.label);
     assert(!labels.some((l) => /Página|não documentado|concluído|Item solto/.test(l)), 'metadado, caixa genérica, estado inventado e item solto fora: ' + labels);
-    assert(labels.includes('Enviar pedido') && labels.includes('Verificar se pedido está correto'), 'texto em verbo e pergunta sem respostas virou verificação: ' + labels);
+    assert(labels.includes('Enviar pedido') && labels.includes('Conferir pedido'), 'texto em verbo e pergunta sem respostas virou atividade sem "se": ' + labels);
     assert(issues.some((i) => i.level === 'corrigido' && /Validação antes de desenhar/.test(i.message)), 'log de correção');
     assert(issues.some((i) => i.level === 'observação' && /Item solto/.test(i.message)), 'item solto levado para a análise');
-    assert([...m.nodes.values()].find((n) => /^Informar código/.test(n.label)).type === 'io', 'entrada de dados em paralelogramo');
+    assert([...m.nodes.values()].find((n) => /^Informar código/.test(n.label)).type === 'process', 'tarefa de informar dado em retângulo');
   });
 
   await t('raias criadas pelo usuário num fluxo sem raias (todas as atividades com responsável)', async () => {
@@ -213,7 +213,7 @@ async function t(name, fn) {
     universal(r);
     assert(!r.nodes.some((n) => n.type === 'decision'), 'nenhum losango: ' + r.nodes.filter((n) => n.type === 'decision').map((n) => n.label));
     assert(r.by(/^Selecionar tipo de conta/) && r.by(/^Digitar CPF/) && r.by(/^Clicar em Avançar|^Avançar/) && r.by(/^Confirmar dados/), 'atividades obrigatórias presentes: ' + r.nodes.map((n) => n.label));
-    assert.strictEqual(r.by(/^Digitar CPF/).type, 'io', 'digitar dado = entrada de dados');
+    assert.strictEqual(r.by(/^Digitar CPF/).type, 'process', 'digitar é tarefa do participante: retângulo');
     assert(r.issues.some((i) => /"pode" descreve como executar o passo/.test(i.message)), 'análise explica por que "pode" não virou escolha');
   });
 
@@ -348,7 +348,8 @@ async function t(name, fn) {
     const m = fromMermaid(code);
     assert(!evaluate(m, { text }).find((c) => c.id === 7).ok, 'detectado');
     preRender(m, [], { text });
-    assert.deepStrictEqual([m.nodes.get('P1').label, m.nodes.get('P2').label], ['Verificar se documento é original', 'Verificar se cliente é titular']);
+    // palavra cortada corrigida e, em seguida, a condição sai do retângulo
+    assert.deepStrictEqual([m.nodes.get('P1').label, m.nodes.get('P2').label], ['Confirmar documento original', 'Confirmar titularidade']);
   });
 
   await t('R07 "e a Política de Privacidade", "e senha de acesso": substantivo depois de "e" não vira verbo', () => {
@@ -363,6 +364,76 @@ async function t(name, fn) {
     universal(r);
     for (const re of [/^Avançar$/, /^Ler Política de Privacidade$/, /^Aguardar$/, /^Conferir e-mail de confirmação/, /^Revisar e assinar contrato/]) assert(r.by(re), `${re}: ` + r.nodes.map((n) => n.label).join(' | '));
     assert(!r.nodes.some((n) => /\bPolítica$/.test(n.label)), 'nome cortado no meio ("…ler Política")');
+  });
+
+  // ---------------------------------------------------------------- 05/12 (tarde): Funcional — responsabilidades
+  const lane = (r, n) => r.m.groups.find((g) => g.id === n?.group)?.title;
+  const handoffs = (r) => r.m.edges.filter((e) => { const a = r.m.nodes.get(e.from), b = r.m.nodes.get(e.to); return a?.group && b?.group && a.group !== b.group; });
+
+  await t('F01 transferência entre usuário e sistema: cada ação na raia de quem faz e passagens visíveis', () => {
+    const r = gen('Recuperação de senha\n1. O usuário informa o e-mail cadastrado.\n2. O sistema envia um código por e-mail.\n3. O usuário digita o código recebido.\n4. O sistema valida o código.\n5. O usuário cria uma nova senha.');
+    universal(r);
+    assert.strictEqual(lane(r, r.by(/^Enviar código/)), 'Sistema');
+    assert.strictEqual(lane(r, r.by(/^Validar código/)), 'Sistema');
+    assert.strictEqual(lane(r, r.by(/^Digitar código/)), 'Usuário');
+    assert(handoffs(r).length >= 4, 'passagens usuário ↔ sistema: ' + handoffs(r).length);
+    assert(r.functional.prerender.find((c) => c.id === 22).ok, 'critério 22');
+  });
+
+  await t('F02 transferência entre departamentos com raias reais', () => {
+    const r = gen('Contratação\n1. O gestor abre a requisição de vaga.\n2. O RH publica a vaga.\n3. O RH seleciona os candidatos.\n4. O gestor entrevista os candidatos.\n5. O financeiro aprova o orçamento.\n6. O RH envia a proposta.');
+    universal(r);
+    const titles = r.m.groups.map((g) => g.title);
+    for (const t of ['Gestor', 'RH', 'Financeiro']) assert(titles.includes(t), 'raia ' + t + ': ' + titles);
+    assert.strictEqual(lane(r, r.by(/^Aprovar orçamento/)), 'Financeiro');
+    assert(handoffs(r).length >= 4, 'passagens entre departamentos: ' + handoffs(r).length);
+  });
+
+  await t('F03 fases com nome do documento; fase sem nome fica numerada e é registrada', () => {
+    const r = gen('Matrícula\nEtapa 1\n1. Acesse o portal do aluno.\nEtapa 2: Preenchimento\n2. Preencha a ficha de matrícula.\nEtapa 3: Pagamento\n3. Pague a taxa de matrícula.');
+    universal(r);
+    const st = r.m.header.filter((h) => /^%%\s*etapa:/.test(h)).map((h) => h.split('::')[0].replace(/^%%\s*etapa:\s*/, '').trim());
+    assert.deepStrictEqual(st, ['Etapa 1', 'Preenchimento', 'Pagamento'], 'nomes das fases: ' + st);
+    assert(r.issues.some((i) => /não dá nome a esta fase \(Etapa 1\)/.test(i.message)), 'limitação registrada');
+  });
+
+  await t('F04 resultado final explícito vira o estado antes do Fim', () => {
+    const r = gen('Abertura de chamado\n1. O cliente descreve o problema.\n2. O atendente registra o chamado.\n3. O atendente envia o número do protocolo.\n4. Pronto! O chamado foi aberto com sucesso.');
+    universal(r);
+    const res = r.by(/^Chamado aberto com sucesso$/);
+    assert(res && r.outs(res).some((e) => e.to === r.end.id), 'estado final antes do Fim: ' + r.nodes.map((n) => n.label).join(' | '));
+    assert(r.m.edges.filter((e) => e.to === r.end.id).length === 1, 'um caminho até o Fim');
+  });
+
+  await t('F05 sem resultado final documentado: nenhum estado inventado antes do Fim', () => {
+    const r = gen('Troca de toner\n1. O técnico abre a tampa da impressora.\n2. O técnico retira o toner usado.\n3. O técnico instala o toner novo.\n4. O técnico fecha a tampa.');
+    universal(r);
+    const before = r.m.edges.filter((e) => e.to === r.end.id).map((e) => r.m.nodes.get(e.from).label);
+    assert.deepStrictEqual(before, ['Fechar tampa'], 'último passo do documento antes do Fim: ' + before);
+    assert(!r.nodes.some((n) => /conclu[ií]d|finalizad|realizad/i.test(n.label)), 'estado inventado');
+  });
+
+  await t('F06 "quando solicitado" e "se aplicável" viram escolha "Precisa…?"; atividade não some', () => {
+    const r = gen('Cadastro de paciente\n1. A recepcionista registra o paciente.\n2. Quando solicitado, o paciente apresenta o cartão do convênio.\n3. Se aplicável, o paciente anexa o pedido médico.\n4. A recepcionista encaminha o paciente.');
+    universal(r);
+    const ds = r.nodes.filter((n) => n.type === 'decision').map((n) => n.label);
+    assert(ds.some((d) => /^Precisa apresentar cartão/.test(d)) && ds.some((d) => /^Precisa anexar pedido/.test(d)), 'escolhas: ' + ds);
+    assert(r.by(/^Apresentar cartão/) && r.by(/^Anexar pedido médico/), 'atividades preservadas');
+  });
+
+  await t('F07 verificação sem bifurcação vira ação clara sem "se" (Conferir/Confirmar)', () => {
+    const r = gen('Recebimento de mercadoria\n1. O almoxarife recebe a nota fiscal.\n2. O almoxarife verifica se os dados estão corretos.\n3. O almoxarife valida se o fornecedor é autorizado.\n4. O almoxarife confere se a carga está completa.\n5. O almoxarife armazena a mercadoria.');
+    universal(r);
+    for (const re of [/^Conferir dados$/, /^Confirmar autorização$/, /^Conferir carga$/]) assert(r.by(re), `${re}: ` + r.nodes.map((n) => n.label).join(' | '));
+    assert(!r.nodes.some((n) => n.type !== 'decision' && /\bse\b/.test(n.label)), 'condição em retângulo');
+    assert(!r.nodes.some((n) => n.type === 'decision'), 'sem losango');
+  });
+
+  await t('F08 "também pode" + verbo de execução não cria "Deseja…?" (atividade obrigatória)', () => {
+    const r = gen('Cadastro\n1. Escolha o nome de usuário.\n2. Você também pode digitar seu nome completo.\n3. Informe a data de nascimento.\n4. Clique em Avançar.');
+    universal(r);
+    assert(!r.nodes.some((n) => n.type === 'decision'), 'losango inventado: ' + r.nodes.filter((n) => n.type === 'decision').map((n) => n.label));
+    assert(r.by(/^Digitar seu nome completo$/), r.nodes.map((n) => n.label).join(' | '));
   });
 
   for (const [ok, name] of results) console.log(`${ok} ${name}`);

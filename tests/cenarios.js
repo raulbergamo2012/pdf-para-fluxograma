@@ -164,7 +164,7 @@ async function scenario(name, label, fn) {
     assert(r.has(vert, r.byLabel(/^Iniciar instalação/)), 'etiqueta → instalação');
     const net = r.byLabel(/conectado à internet\?/);
     assert(net && !r.has(net, r.byLabel(/^Iniciar instalação/), 'Não'), 'Não da internet não inventa retorno');
-    assert(r.byLabel(/^Verificar Modo de Repouso$/), '"Certifique-se" sem consequência vira passo (estado verificado preservado em 5 palavras)');
+    assert(r.byLabel(/^Confirmar Modo de Repouso$/), '"Certifique-se" sem consequência vira atividade sem "se" (estado verificado preservado)');
     const m = laneLayout(r), P = (re) => m.nodes.find((n) => re.test(n.text || ''));
     const d = P(/Qual instalação/), heads = [/^Ligar console/, /^Acessar PlayStation/, /^Abrir aplicativo/].map(P);
     assert(heads.every((n) => Math.abs(n.y + n.h / 2 - heads[0].y - heads[0].h / 2) < 2 && n.y > d.y), 'os 3 métodos começam na mesma linha, abaixo do losango');
@@ -202,7 +202,7 @@ async function scenario(name, label, fn) {
   });
   await scenario('roblox_celular', 'Funcional: etapas, dicas e textos (teste do usuário)', () => {
     const r = generate('roblox_celular', 'raias'); common(r);
-    assert(/^%% etapa: Etapa 3: Segurança da conta :: /m.test(r.code), '"Etapa 3" não some quando a linha anterior não termina com ponto:\n' + r.code);
+    assert(/^%% etapa: Segurança da conta :: /m.test(r.code), '"Etapa 3: Segurança da conta" não some (e aparece pelo nome da fase):\n' + r.code);
     assert(!r.byLabel(/^Etapa 3/), 'título da etapa não vira texto de bloco');
     assert(!/<br/.test(r.byLabel(/^Informar nome de usuário/).label) && r.issues.some((i) => i.level === 'observação' && /nome real/i.test(i.message)), 'dica "não usar nome real" fica na análise (fora da caixa)');
     assert(!/<br/.test(r.byLabel(/^Informar senha/).label) && r.issues.some((i) => i.level === 'observação' && /anot/i.test(i.message)), 'dica "anotar senha" fica na análise (fora da caixa)');
@@ -211,7 +211,7 @@ async function scenario(name, label, fn) {
     assert(r.byLabel(/^Selecionar estilo inicial do avatar$/), '"Gênero: Selecione…" vira "Selecionar…"');
     assert(r.byLabel(/^Começar a jogar$/), '"Comece a jogar" → "Começar a jogar"');
     assert(r.byLabel(/^Navegar pelas recomendações$/) && r.issues.some((i) => i.level === 'observação' && /alternativa do documento: tocar no ícone de lupa/.test(i.message)), 'alternativa "ou tocar no ícone de lupa" preservada na análise (caixa com até 5 palavras)');
-    assert(r.byLabel(/^Verificar desenvolvedor Roblox Corporation$/), '"Verifique se o desenvolvedor é X" → verificação em até 5 palavras');
+    assert(r.byLabel(/^Confirmar desenvolvedor Roblox Corporation$/), '"Verifique se o desenvolvedor é X" → atividade sem "se", em até 5 palavras');
     assert.strictEqual([...r.m.nodes.values()].filter((n) => /loja de aplicativos/.test(n.label)).length, 1, 'acessar/abrir loja = um passo');
   });
   await scenario('loja_redundante', 'Acessar loja + Abrir loja em sequência viram um passo', () => {
@@ -376,7 +376,7 @@ async function scenario(name, label, fn) {
     await scenario('sem_linear', 'procedimento linear: sem decisões inventadas, todos os passos em ordem', () => {
       const r = F('sem_linear');
       assert(![...r.m.nodes.values()].some((n) => n.type === 'decision'), 'sem losangos');
-      const order = [/^Reservar sala/, /^Verificar se projetor/, /^Organizar cadeiras/, /^Deixar água e copos/, /^Enviar convite/].map((re) => r.byLabel(re));
+      const order = [/^Reservar sala/, /^Conferir funcionamento do projetor$/, /^Organizar cadeiras/, /^Deixar água e copos/, /^Enviar convite/].map((re) => r.byLabel(re));
       assert(order.every(Boolean), 'os 5 passos aparecem (inclusive "Deixe água…", que era descartado)');
       for (let i = 0; i + 1 < order.length; i++) assert(r.has(order[i], order[i + 1]), `ordem ${i + 1} → ${i + 2}`);
     });
