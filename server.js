@@ -19,7 +19,7 @@ const { exec } = require('child_process');
  * IGUAL ao anterior (a tela era nova, o motor era o antigo). Cada resposta informa a versão, o esquema, a impressão
  * digital do motor e o prompt usados.
  */
-let detectStatus, probeOllama, generateWithAI, repairWithAI, sanitizeMermaid, stripMeta, removedSummary,
+let detectStatus, probeOllama, generateWithAI, repairWithAI, chatWithAI, assistant, sanitizeMermaid, stripMeta, removedSummary,
   heuristicMermaid, TYPES, mergeAlternativeSteps, fixLanes, chooseType, finalize, summary, buildSystemPrompt, V;
 let ENGINE = { stamp: '', build: '', loadedAt: 0, reloads: -1 };
 function refreshEngine() {
@@ -27,7 +27,8 @@ function refreshEngine() {
   const stamp = require('./lib/version').libStamp();
   if (stamp === ENGINE.stamp) return ENGINE;
   for (const k of Object.keys(require.cache)) if (k.startsWith(LIB + path.sep)) delete require.cache[k];
-  ({ detectStatus, probeOllama, generateWithAI, repairWithAI } = require('./lib/ai'));
+  ({ detectStatus, probeOllama, generateWithAI, repairWithAI, chatWithAI } = require('./lib/ai'));
+  assistant = require('./lib/assistant');
   ({ sanitizeMermaid } = require('./lib/sanitize'));
   ({ stripMeta, removedSummary } = require('./lib/docclean'));
   ({ heuristicMermaid, TYPES } = require('./lib/heuristic'));
@@ -82,6 +83,12 @@ function loadConfig() {
   // variáveis de ambiente têm prioridade
   if (process.env.ANTHROPIC_API_KEY) cfg.anthropicKey = process.env.ANTHROPIC_API_KEY;
   if (process.env.OPENAI_API_KEY) cfg.openaiKey = process.env.OPENAI_API_KEY;
+  // Gemini (Google) pela API compatível com OpenAI: chave só no servidor, por variável de ambiente
+  if (process.env.GEMINI_API_KEY && !cfg.openaiKey) {
+    cfg.openaiKey = process.env.GEMINI_API_KEY;
+    cfg.openaiBaseUrl = cfg.openaiBaseUrl && !/api\.openai\.com/.test(cfg.openaiBaseUrl) ? cfg.openaiBaseUrl : 'https://generativelanguage.googleapis.com/v1beta/openai';
+    cfg.openaiModel = cfg.openaiModel && /gemini/i.test(cfg.openaiModel) ? cfg.openaiModel : 'gemini-2.5-flash';
+  }
   return cfg;
 }
 
@@ -315,6 +322,29 @@ async function apiGenerate(body) {
   }
 }
 
+/**
+ * Assistente de Fluxograma: recebe o código atual + pedido e devolve uma PRÉVIA (nada é aplicado aqui).
+ * O provedor de IA é escolhido no servidor e a chave fica só na configuração do servidor (config.json / variável de
+ * ambiente) — o navegador nunca recebe chaves. Sem IA (ou com "Regras"), o interpretador local responde.
+ */
+async function apiAssistant(body) {
+  const cfg = loadConfig();
+  const wantAI = body.useAI !== false && cfg.provider !== 'regras' && cfg.provider !== 'offline';
+  const status = wantAI ? await detectStatus(cfg) : { provider: 'regras' };
+  const ai = status.provider === 'regras' ? null : {
+    provider: status.provider, model: status.model, local: !!status.local, label: status.label, chat: chatWithAI,
+    cfg: { ...cfg, ollamaModel: status.provider === 'ollama' ? status.model : cfg.ollamaModel },
+  };
+  const out = await assistant.handle({
+    code: String(body.code || ''), type: body.type, request: String(body.request || '').slice(0, 2000), mode: body.mode,
+    text: String(body.text || '').slice(0, 400000), content: Array.isArray(body.content) ? body.content : undefined,
+    selected: body.selected ? String(body.selected) : '', history: Array.isArray(body.history) ? body.history.slice(-6) : [],
+  }, ai);
+  if (ai && !ai.local) out.externalNotice = `Trechos do documento e a estrutura do fluxograma foram enviados a um serviço externo (${ai.label}).`;
+  console.log(`  ▸ Assistente tipo=${out.type} · modo=${out.effectiveMode || out.mode} · via=${out.provider} · operações=${(out.applied || []).length}${out.validation && !out.validation.ok ? ' · validação recusou' : ''}`);
+  return out;
+}
+
 async function apiRepair(body) {
   const cfg = loadConfig();
   const direction = body.direction || cfg.direction || 'TD';
@@ -370,6 +400,8 @@ const ROUTES = {
   'POST /api/ollama': async (body) => probeOllama({ ...loadConfig(), ...(body?.url ? { ollamaUrl: String(body.url) } : {}) }),
   'POST /api/generate': apiGenerate,
   'POST /api/repair': apiRepair,
+  'POST /api/assistant': apiAssistant,
+  'GET /api/assistant/quick': async () => ({ processo: assistant.quickFor('processo'), decisao: assistant.quickFor('decisao'), raias: assistant.quickFor('raias') }),
   'POST /api/fetch-url': apiFetchUrl,
   'GET /api/vendor': async () => Object.fromEntries(VENDOR_FILES.map((f) => [f.name, fs.existsSync(path.join(VENDOR, f.name))])),
 };

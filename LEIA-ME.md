@@ -16,6 +16,62 @@ Aplicação local que transforma documentações (PDFs do Confluence, manuais, p
 
 Não há `npm install`: o projeto não tem dependências, e o Mermaid e o pdf.js já estão em `public/vendor`. Tudo funciona sem internet.
 
+## Novidades da versão 4.3.0: Assistente de Fluxograma (✨ Ajustar com IA)
+
+Ajuste o fluxograma conversando, sem perder o editor manual (o botão **Editar fluxograma** continua igual).
+
+- **Botão ✨ Ajustar com IA** (ao lado de *Editar fluxograma*): abre o painel lateral. No celular ele abre como uma
+  folha na parte de baixo, e o fluxograma continua visível acima.
+- **O painel mostra** o tipo do fluxograma, a versão sendo editada (*Original*, *Versão 2*…), o histórico da conversa,
+  comandos rápidos (só os que valem para o tipo atual) e o campo de pedido.
+- **Comandos rápidos:** Corrigir decisões · Organizar conexões · Reduzir textos · Remover duplicações · Corrigir símbolos ·
+  Organizar fases · Organizar responsáveis (só no Funcional) · Melhorar visual · Verificar fidelidade ao PDF ·
+  Resumir fluxo · Mostrar fluxo completo · Refazer fluxograma.
+- **Pedidos livres:** com uma IA configurada (Ollama, Claude, OpenAI ou Gemini), escreva o que quiser. Sem IA, o modo local
+  entende pedidos diretos com o texto entre aspas:
+  - `renomeie "X" para "Y"`
+  - `remova "X"`
+  - `"X" não é uma decisão`
+  - `transforme "X" em decisão; se não, vá para "Y"`
+  - `conecte "X" a "Y"` e `adicione um retorno de "X" para "Y"`
+  - `adicione "Y" depois de "X"`
+  - `mova "X" para a raia "Responsável"` e `mova "X" para a fase "Nome"`
+  - `explique "X"` e `onde "X" aparece no documento?`
+  - desfazer, refazer, restaurar original
+- **Editar só um elemento:** com o painel aberto, clique num elemento do fluxograma; o pedido passa a valer só para ele.
+- **Prévia antes de aplicar.** Nada muda até você clicar em **Aplicar alterações**. A prévia mostra:
+  - o resumo;
+  - os elementos adicionados, removidos e modificados;
+  - as conexões alteradas, os riscos e as adaptações;
+  - os botões **Aplicar**, **Cancelar** e **Ver antes / Ver depois** (comparar).
+  O painel também tem **Desfazer**, **Refazer**, **Restaurar original**, **Limpar conversa** e a lista de **Versões**.
+- **O tipo nunca muda sozinho.** Um pedido incompatível (por exemplo, raias num fluxograma de Processo) responde:
+  *"Essa alteração não é compatível com o tipo selecionado. Deseja adaptar o formato ou trocar o tipo de fluxograma?"*
+- **Fidelidade ao PDF.** O que não está no documento vira **adaptação manual** e pede confirmação ("Essa alteração não foi
+  encontrada no documento original. Deseja aplicá-la como adaptação manual?"). Isso vale para atividades, responsáveis,
+  decisões, retornos e textos novos. Retirar algo que está no documento também pede confirmação. A adaptação fica marcada
+  na versão e aparece na aba Análise.
+- **Validação a cada alteração:**
+  - estrutura: um Início e um Fim, nenhum elemento isolado, conexões válidas e todos os caminhos chegando ao Fim;
+  - conteúdo: decisões com duas saídas, textos curtos e sem palavras cortadas, sem duplicações;
+  - as regras do tipo (raias, responsáveis e passagens no Funcional).
+  Se a alteração quebrar alguma regra, o app tenta uma correção segura. Se não der, a prévia fica bloqueada e explica o motivo.
+- **Modos:**
+  - Visual: só a aparência;
+  - Texto: só os rótulos;
+  - Lógica: pode mudar o fluxo e sempre pede confirmação;
+  - Automático: decide pelo pedido.
+- **Versões salvas no histórico do navegador:** a Original nunca é sobrescrita. Ficam salvas a conversa, as versões, as
+  alterações, as adaptações, a data e hora, o tipo e o modelo usados.
+- **Segurança e privacidade:**
+  - a IA recebe a estrutura do fluxograma (JSON), o pedido, o elemento selecionado e só os trechos do documento ligados
+    ao pedido, nunca o PDF inteiro a cada mensagem;
+  - com um serviço externo (Claude, OpenAI ou Gemini) o painel avisa que esses trechos serão enviados;
+  - a chave de API fica só no servidor local (`config.json` ou variáveis `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` e
+    `GEMINI_API_KEY`) e nunca vai para o JavaScript da página.
+- **Testes:** `tests/assistente.js` roda os 15 casos pedidos em Processo, Decisão e Funcional, com dois documentos
+  genéricos (99 verificações). Também há um teste de ponta a ponta do `/api/assistant` com o servidor real.
+
 ## Novidades da versão 4.2.0: Fluxograma Funcional — responsabilidades, verificações, símbolos e resultado final
 
 Regras gerais (valem para qualquer PDF):

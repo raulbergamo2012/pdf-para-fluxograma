@@ -88,6 +88,27 @@ const MANDATORY = [
       assert.strictEqual(d.files['server.js'], crypto.createHash('sha256').update(fs.readFileSync(path.join(ROOT, 'server.js'))).digest('hex').slice(0, 12), 'impressão do server.js confere com o disco');
     });
 
+    await t('Assistente pelo servidor real: prévia validada, tipo preservado, chave nunca vai à página', async () => {
+      const text = 'Pedido\n1. O vendedor registra o pedido.\n2. O estoque separa os itens.\n3. O estoque confere a separação.\n4. A expedição envia a mercadoria.';
+      const g = await post(port, { text, title: 'Pedido', type: 'raias' });
+      const call = async (request, extra = {}) => (await fetch(`http://127.0.0.1:${port}/api/assistant`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ code: g.code, type: 'raias', text, request, useAI: false, ...extra }) })).json();
+      const lbl = labels(g.code).find((l) => /separ/i.test(l));
+      const a = await call(`renomeie "${lbl}" para "Separar produtos"`);
+      assert(a.previewCode && /^%% tipo: raias/.test(a.previewCode) && a.validation.ok, 'prévia: ' + JSON.stringify(a).slice(0, 300));
+      assert(a.previewCode.includes('Separar produtos') && g.code.includes(lbl), 'prévia não altera o original');
+      const b = await call('separe os responsáveis em raias', {});
+      assert(b.incompatibleRequest === undefined || b.type === 'raias', 'Funcional aceita raias');
+      const c = await (await fetch(`http://127.0.0.1:${port}/api/assistant`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ code: g.code.replace('%% tipo: raias', '%% tipo: processo'), type: 'processo', text, request: 'separe os responsáveis em raias', useAI: false }) })).json();
+      assert(c.incompatibleRequest && /não é compatível com o tipo selecionado/.test(c.message), 'incompatível com Processo');
+      const q = await (await fetch(`http://127.0.0.1:${port}/api/assistant/quick`)).json();
+      assert(q.raias.length === 12 && q.processo.length === 11, 'comandos rápidos por tipo');
+      const cfg = await (await fetch(`http://127.0.0.1:${port}/api/config`)).json();
+      assert(!/sk-|api[_-]?key"\s*:\s*"[^"]{8,}/i.test(JSON.stringify(cfg)), 'a configuração pública não expõe chaves');
+      const js = await (await fetch(`http://127.0.0.1:${port}/app.js`)).text();
+      assert(/\/api\/assistant/.test(js) && !/x-api-key|Bearer /.test(js), 'a página nunca chama a IA diretamente nem usa chaves');
+      assert(/Assistente tipo=raias/.test(srv.log()), 'registro do assistente no console');
+    });
+
     await t('arquivos da tela com "?v=" e sem cache', async () => {
       const res = await fetch(`http://127.0.0.1:${port}/`);
       const html = await res.text();

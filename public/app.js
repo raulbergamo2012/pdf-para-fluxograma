@@ -161,7 +161,7 @@ function autoModel(item = state.current) {
   } catch (e) { console.warn('layout automático falhou; usando o Mermaid', e); return null; }
 }
 /** O que aparece na tela: o desenho editado à mão ou o layout automático do tipo */
-const displayModel = () => (manualVisual() ? state.current.visual : autoModel());
+const displayModel = () => (manualVisual() && !state.aiPreview?.showing ? state.current.visual : autoModel());
 
 const currentStyle = () => VISUAL_STYLES[state.config?.visualStyle] || VISUAL_STYLES.classico;
 
@@ -444,6 +444,8 @@ function showHome() {
   if (!leaveEdit()) return;
   state.current = null;
   state.view = null;
+  state.aiPreview = null;
+  closeAssistant();
   $('#resultView').hidden = true;
   $('#homeView').hidden = false;
   document.body.classList.add('on-home');
@@ -463,6 +465,7 @@ function computeView(code) {
 async function openItem(item) {
   if (!leaveEdit()) return;
   state.current = item;
+  state.aiPreview = null;
   state.view = computeView(item.code);
   if (item.visualAuto) { delete item.visual; delete item.visualAuto; updateItem(item.id, { visual: null, visualAuto: false }); } // versão anterior salvava o automático
   $('#homeView').hidden = true;
@@ -486,7 +489,7 @@ async function staleCheck(item) {
   if (!state.engine) { try { state.engine = (await api('/api/version')).engine; } catch { return; } }
   if (!isStale(item) || state.current !== item) return;
   const from = item.engine?.app ? `versão ${item.engine.app}` : 'uma versão anterior à 4.1.0';
-  const manual = manualVisual();
+  const manual = manualVisual() || (item.versions || []).length > 1;   // desenho à mão ou versões do Assistente: não refaz sozinho
   if (item.sourceText && !manual && !item.reanalyzing) {
     // reanálise automática: o texto do documento está guardado e não há desenho feito à mão a perder
     console.info(`[Fluxograma] "${item.title}" foi gerado por ${from} (esquema ${item.schema || 0}); reanalisando com a versão ${state.engine.app} (esquema ${state.engine.schema}).`);
@@ -602,6 +605,7 @@ function renderHeader() {
 }
 
 function levelCode() {
+  if (state.aiPreview?.showing) return state.aiPreview.code;   // prévia do Assistente (ainda não aplicada)
   if (state.forceFull) return state.view.full;
   return prefs.level === 'resumido' ? state.view.summary : state.view.full;
 }
@@ -758,7 +762,8 @@ async function renderDiagram(refit) {
   $('#levelSeg').classList.toggle('disabled', manualVisual());
   if (manual) {
     ++state.renderSeq;
-    $('#diagram').innerHTML = renderSVG(model, { labelBorder: editorDefaults().labelBorder });
+    const mark = state.aiPreview?.showing ? { nodes: new Set(state.aiPreview.marked || []), edges: new Set() } : undefined;
+    $('#diagram').innerHTML = renderSVG(model, { labelBorder: editorDefaults().labelBorder, mark });
     const el = $('#diagram svg');
     el.dataset.routed = '1';
     sizeDiagram();
@@ -847,7 +852,7 @@ function setupCanvas() {
     if (e.button !== 0 || e.pointerType === 'touch') return;
     const r = canvas.getBoundingClientRect();
     if (e.clientX - r.left >= canvas.clientWidth || e.clientY - r.top >= canvas.clientHeight) return;
-    drag = { x: e.clientX, y: e.clientY, sl: canvas.scrollLeft, st: canvas.scrollTop };
+    drag = { x: e.clientX, y: e.clientY, sl: canvas.scrollLeft, st: canvas.scrollTop, node: e.target.closest?.('g.vn[data-id], g.node[id^="flowchart-"]') || null };
     canvas.classList.add('grabbing'); canvas.setPointerCapture(e.pointerId);
   });
   canvas.addEventListener('pointermove', (e) => {
@@ -855,7 +860,11 @@ function setupCanvas() {
     canvas.scrollLeft = drag.sl - (e.clientX - drag.x);
     canvas.scrollTop = drag.st - (e.clientY - drag.y);
   });
-  const end = () => { drag = null; canvas.classList.remove('grabbing'); };
+  const end = (e) => {
+    // clique (sem arrastar) num elemento com o Assistente aberto = "Editar com IA" só aquele elemento
+    if (drag?.node && e?.type === 'pointerup' && Math.hypot(e.clientX - drag.x, e.clientY - drag.y) < 5) aiPickNode(drag.node);
+    drag = null; canvas.classList.remove('grabbing');
+  };
   canvas.addEventListener('pointerup', end);
   canvas.addEventListener('pointercancel', end);
   canvas.addEventListener('dblclick', () => fit());
@@ -1522,7 +1531,8 @@ function init() {
   $('#search').oninput = renderHistory;
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape') { closeSidebar(); $('#exportMenu').hidden = true; } });
   // modo de edição
-  $('#btnEdit').onclick = startEdit;
+  $('#btnEdit').onclick = () => { if (state.aiPreview) aiCancel(true); startEdit(); };
+  initAssistant();
   $('#veSave').onclick = saveEdit;
   $('#veCancel').onclick = cancelEdit;
   $('#veUndo').onclick = () => state.edit?.editor.undo();
@@ -1574,3 +1584,295 @@ function init() {
 }
 
 init();
+
+
+// ================================================================ Assistente de Fluxograma (✨ Ajustar com IA)
+/*
+ * Conversa lateral que ajusta o fluxograma aberto em linguagem natural. O servidor devolve uma PRÉVIA (operações
+ * controladas sobre a estrutura, já validadas); nada muda até o usuário clicar em "Aplicar alterações".
+ * Versões: "Original" nunca é sobrescrita; cada alteração aplicada vira "Versão N" (com data, tipo, modelo e
+ * adaptações). Desfazer/Refazer e "Restaurar original" usam essas versões. O editor manual continua igual.
+ */
+const AI_MODES = { auto: 'Automático', visual: 'Visual', texto: 'Texto', 'lógica': 'Lógica' };
+const aiState = { mode: 'auto', selected: '', busy: false, quick: null };
+
+function aiData(item = state.current) {
+  if (!item.assistant) item.assistant = { chat: [], undo: [], redo: [] };
+  if (!item.versions?.length) {
+    item.originalCode = item.originalCode || item.code;
+    item.versions = [{ n: 1, label: 'Original', code: item.originalCode, at: item.createdAt || Date.now(), type: itemType(item), provider: item.provider, model: item.model || '', change: 'Gerado a partir do documento', adaptations: [] }];
+  }
+  return item.assistant;
+}
+const currentVersion = (item = state.current) => {
+  const v = (item.versions || []).slice().reverse().find((x) => x.code === item.code);
+  return v ? v.label : (item.versions?.length ? 'Versão editada no código' : 'Original');
+};
+function persistAI(extra = {}) {
+  const it = state.current;
+  updateItem(it.id, { assistant: it.assistant, versions: it.versions, originalCode: it.originalCode, code: it.code, adaptations: it.adaptations || [], issues: it.issues, functional: it.functional, visual: it.visual || null, ...extra });
+}
+
+function openAssistant() {
+  if (!state.current) return;
+  aiData();
+  $('#aiPanel').hidden = false;
+  document.body.classList.add('ai-open');
+  renderAssistant();
+  aiEngineNote();
+  setTimeout(() => $('#aiInput').focus(), 50);
+  if (state.tab !== 'visual') setTab('visual');
+  requestAnimationFrame(fit); setTimeout(fit, 250);   // o painel muda o espaço do fluxograma
+}
+function closeAssistant() {
+  const p = $('#aiPanel'); if (!p) return;
+  if (state.aiPreview) aiCancel(true);
+  p.hidden = true; document.body.classList.remove('ai-open');
+  aiSelect('');
+  if (state.current) requestAnimationFrame(fit);
+}
+async function aiEngineNote() {
+  const st = state.status || await refreshStatus();
+  const box = $('#aiEngine');
+  if (!st) { box.className = 'ai-engine'; box.textContent = 'Servidor local desconectado.'; return; }
+  box.className = 'ai-engine ' + (st.provider === 'regras' ? 'local' : st.local ? 'local' : 'cloud');
+  box.innerHTML = st.provider === 'regras'
+    ? '🔒 <b>Modo local (sem IA)</b>: entende os comandos rápidos e pedidos diretos com aspas. Nada sai do computador.'
+    : st.local ? `🔒 <b>${esc(engineName(st))}</b> no seu computador: nada sai do computador.`
+    : `⚠️ <b>${esc(engineName(st))}</b> é um serviço externo: a estrutura do fluxograma e <b>trechos do documento</b> relacionados ao pedido serão enviados a ele. A chave de API fica só no servidor local.`;
+}
+
+function renderAssistant() {
+  const it = state.current; if (!it || $('#aiPanel').hidden) return;
+  const a = aiData(it), t = itemType(it);
+  $('#aiMeta').innerHTML = `<span class="type-tag">${esc(typeFull(it))}</span> <span class="ai-ver">Editando: <b>${esc(currentVersion(it))}</b></span>`;
+  $$('#aiMode button').forEach((b) => b.classList.toggle('active', b.dataset.mode === aiState.mode));
+  const quick = (aiState.quick && aiState.quick[t]) || [];
+  $('#aiChips').innerHTML = quick.map((q) => `<button type="button" class="chip" data-q="${esc(q.text)}">${esc(q.label)}</button>`).join('');
+  $$('#aiChips .chip').forEach((b) => (b.onclick = () => aiSend(b.dataset.q)));
+  const msgs = $('#aiMsgs');
+  msgs.innerHTML = a.chat.length ? a.chat.map(aiMsgHtml).join('') : `<div class="ai-empty">Peça um ajuste em linguagem natural ou use um comando rápido. Exemplos:<br>
+    <code>"Conferir dados" não é uma decisão</code><br><code>conecte "Corrigir" a "Informar valor"</code><br><code>reduza os textos das caixas</code>${isLaneType(t) ? '<br><code>mova "Pagar" para a raia "Financeiro"</code>' : ''}<br>
+    <small>Clique num elemento do fluxograma para editar só ele.</small></div>`;
+  if (state.aiPreview) msgs.insertAdjacentHTML('beforeend', aiPreviewHtml(state.aiPreview));
+  bindPreviewButtons();
+  msgs.scrollTop = msgs.scrollHeight;
+  $('#aiUndo').disabled = !a.undo.length; $('#aiRedo').disabled = !a.redo.length;
+  $('#aiRestore').disabled = it.code === it.originalCode;
+  $('#aiVersions').innerHTML = `<option value="">Versões (${it.versions.length})</option>` + it.versions.map((v, i) => `<option value="${i}">${esc(v.label)} · ${new Date(v.at).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' })}${v.adaptations?.length ? ' · adaptação manual' : ''}${v.code === it.code ? ' (atual)' : ''}</option>`).join('');
+  $('#aiSelected').hidden = !aiState.selected;
+  if (aiState.selected) $('#aiSelected').innerHTML = `Editando só: <b>${esc(nodeLabel(aiState.selected))}</b> <button type="button" class="link" id="aiUnselect">×</button>`, $('#aiUnselect').onclick = () => aiSelect('');
+}
+const isLaneType = (t) => t === 'raias';
+const nodeLabel = (id) => (parseFlowchart(state.current.code).nodes?.get?.(id)?.label) || (new RegExp(`\\b${id}\\s*[\\[({/]+"?([^"\\])}/]+)`).exec(state.current.code) || [])[1] || id;
+function aiMsgHtml(m) {
+  const when = m.at ? new Date(m.at).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }) : '';
+  return `<div class="ai-msg ${m.role}${m.kind ? ' ' + m.kind : ''}"><div class="ai-bubble">${esc(m.text).replace(/\n/g, '<br>')}</div><small>${esc(when)}${m.meta ? ' · ' + esc(m.meta) : ''}</small></div>`;
+}
+function aiPreviewHtml(p) {
+  const r = p.res, d = r.diff || { added: [], removed: [], changed: [], edgesAdded: [], edgesRemoved: [] };
+  const li = (arr, cls, f) => arr.map((x) => `<li class="${cls}">${f(x)}</li>`).join('');
+  const v = r.validation || { ok: true, problems: [] };
+  const adapt = r.adaptations || [];
+  const counts = [d.added.length && `${d.added.length} adicionado(s)`, d.removed.length && `${d.removed.length} removido(s)`, d.changed.length && `${d.changed.length} modificado(s)`, (d.edgesAdded.length + d.edgesRemoved.length) && `${d.edgesAdded.length + d.edgesRemoved.length} conexão(ões) alterada(s)`].filter(Boolean);
+  return `<div class="ai-preview${v.ok ? '' : ' invalid'}">
+    <div class="ai-pv-head"><b>${p.restore ? 'Prévia da versão' : 'Prévia da alteração'}</b><span class="ai-pv-mode">${esc(AI_MODES[r.effectiveMode] || r.effectiveMode || '')}</span></div>
+    <p>${esc(r.message || '')}</p>
+    ${counts.length ? `<p class="muted">${esc(counts.join(' · '))}${r.effectiveMode === 'visual' ? '' : ''}</p>` : r.effectiveMode === 'visual' ? '<p class="muted">Só o visual muda: atividades e conexões continuam iguais.</p>' : ''}
+    <ul class="ai-diff">${li(d.added, 'add', (x) => `+ ${esc(x.label)}${x.type === 'decision' ? ' (decisão)' : ''}`)}${li(d.removed, 'del', (x) => `− ${esc(x.label)}`)}${li(d.changed, 'mod', (x) => `~ ${esc(x.changes.join('; '))}`)}${li(d.edgesAdded, 'add', (x) => `+ conexão ${esc(x)}`)}${li(d.edgesRemoved, 'del', (x) => `− conexão ${esc(x)}`)}</ul>
+    ${adapt.length ? `<div class="ai-adapt"><b>Adaptação manual</b> (${/remove conteúdo/.test(r.adaptationQuestion || '') ? 'diferente do documento original' : 'não está no documento original'}):<ul>${adapt.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>${esc(r.adaptationQuestion || 'Essa alteração não foi encontrada no documento original. Deseja aplicá-la como adaptação manual?')}</div>` : ''}
+    ${(r.warnings || []).filter((w) => w !== r.adaptationQuestion && !/^Essa alteração (não foi encontrada|remove conteúdo)/.test(w)).map((w) => `<p class="ai-warn">⚠️ ${esc(w)}</p>`).join('')}
+    ${v.ok ? (v.fixes?.length ? `<p class="muted">Correção automática segura: ${esc(v.fixes.map((f) => f.message || f).join('; '))}</p>` : '') : `<div class="ai-invalid"><b>Validação recusou esta alteração</b> — ela deixaria o fluxograma inválido:<ul>${v.problems.map((x) => `<li>${esc(x.label)}${x.detail ? ': ' + esc(x.detail) : ''}</li>`).join('')}</ul>A correção automática segura não resolveu. Reformule o pedido (por exemplo, conectando o elemento a outro passo).</div>`}
+    <div class="ai-pv-actions">
+      <button type="button" class="btn-primary sm" id="aiApply"${v.ok ? '' : ' disabled'}>${adapt.length ? 'Aplicar como adaptação manual' : 'Aplicar alterações'}</button>
+      <button type="button" class="btn-outline sm" id="aiCancel">Cancelar</button>
+      <button type="button" class="btn-outline sm" id="aiCompare">${p.showing ? 'Ver antes' : 'Ver depois'}</button>
+    </div></div>`;
+}
+function bindPreviewButtons() {
+  const ap = $('#aiApply'); if (!ap) return;
+  ap.onclick = aiApply; $('#aiCancel').onclick = () => aiCancel(); $('#aiCompare').onclick = aiCompare;
+}
+function aiSay(role, text, extra = {}) {
+  const a = aiData();
+  a.chat.push({ role, text, at: Date.now(), ...extra });
+  if (a.chat.length > 200) a.chat.splice(0, a.chat.length - 200);
+  persistAI();
+}
+function aiSelect(id) {
+  aiState.selected = id || '';
+  $$('#diagram [data-ai-sel]').forEach((el) => el.removeAttribute('data-ai-sel'));
+  if (id) $$(`#diagram g.vn[data-id="${CSS.escape(id)}"], #diagram g.node[id^="flowchart-${CSS.escape(id)}-"]`).forEach((el) => el.setAttribute('data-ai-sel', '1'));
+  if (!$('#aiPanel').hidden) renderAssistant();
+}
+
+async function aiSend(text) {
+  const it = state.current;
+  const request = String(text ?? $('#aiInput').value).trim();
+  if (!request || aiState.busy || !it) return;
+  if (state.aiPreview) aiCancel(true);
+  $('#aiInput').value = '';
+  aiSay('user', request, aiState.selected ? { meta: 'sobre: ' + nodeLabel(aiState.selected) } : {});
+  aiState.busy = true; $('#aiSend').disabled = true;
+  $('#aiMsgs').insertAdjacentHTML('beforeend', '<div class="ai-msg bot typing"><div class="ai-bubble">Analisando o pedido…</div></div>');
+  $('#aiMsgs').scrollTop = 1e9;
+  try {
+    const a = aiData(it);
+    const res = await api('/api/assistant', {
+      code: it.code, type: itemType(it), request, mode: aiState.mode, text: it.sourceText || '', selected: aiState.selected,
+      history: a.chat.slice(-7, -1).map((m) => ({ role: m.role, text: m.text.slice(0, 400) })),
+    });
+    console.info(`[Assistente] tipo=${res.type} · modo=${res.effectiveMode || res.mode} · via=${res.provider}${res.model ? '/' + res.model : ''} · operações=${(res.applied || []).length}`, res);
+    if (res.externalNotice) aiSay('bot', res.externalNotice, { kind: 'notice' });
+    if (res.action) return aiClientAction(res.action, res.message);
+    const meta = res.provider === 'local' ? 'modo local' : (MODE_NAMES[res.provider] || res.provider) + (res.model ? ' · ' + res.model : '');
+    if (res.incompatibleRequest) {
+      aiSay('bot', res.message, { kind: 'incompatible', meta });
+    } else if (!res.previewCode || res.empty) {
+      aiSay('bot', res.message + ((res.warnings || []).length ? '\n' + res.warnings.map((w) => '⚠️ ' + w).join('\n') : ''), { meta });
+    } else {
+      aiSay('bot', res.message, { meta });
+      const d = res.diff || {};
+      state.aiPreview = { code: res.previewCode, res, request, showing: true, marked: [...(d.added || []), ...(d.changed || [])].map((x) => x.id) };
+      $('#aiPreviewBar').hidden = false;
+      await renderDiagram(true);
+    }
+  } catch (e) {
+    aiSay('bot', '⚠️ ' + e.message, { kind: 'error' });
+  } finally {
+    aiState.busy = false; $('#aiSend').disabled = false;
+    renderAssistant();
+  }
+}
+async function aiClientAction(action, message) {
+  if (action === 'undo') return aiUndo();
+  if (action === 'redo') return aiRedo();
+  if (action === 'restore') return aiRestore();
+  if (action === 'clear') return aiClear();
+  if (action === 'regenerate') {
+    aiSay('bot', message);
+    if (!confirm('Refazer o fluxograma a partir do documento? A versão atual continua na lista de versões.')) { aiSay('bot', 'Cancelado: o fluxograma continua como estava.'); return; }
+    const it = state.current; aiData(it);
+    const keep = { versions: it.versions, originalCode: it.originalCode, assistant: it.assistant };
+    closeAssistant();
+    await reanalyze(it);
+    Object.assign(it, keep);
+    it.versions.push({ n: it.versions.length + 1, label: `Versão ${it.versions.length + 1}`, code: it.code, at: Date.now(), type: itemType(it), provider: it.provider, model: it.model || '', change: 'Fluxograma refeito a partir do documento', adaptations: [] });
+    persistAI();
+  }
+}
+async function aiCompare() {
+  const p = state.aiPreview; if (!p) return;
+  p.showing = !p.showing;
+  $('#aiPreviewBar').querySelector('b').textContent = p.showing ? 'Prévia: depois da alteração' : 'Antes da alteração (atual)';
+  $('#aiPvToggle').textContent = p.showing ? 'Ver antes' : 'Ver depois';
+  await renderDiagram(false);
+  renderAssistant();
+}
+async function aiCancel(silent) {
+  if (!state.aiPreview) return;
+  state.aiPreview = null;
+  $('#aiPreviewBar').hidden = true;
+  if (!silent) { aiSay('bot', 'Prévia cancelada: nada foi alterado.'); renderAssistant(); }
+  await renderDiagram(false);
+}
+async function aiApply() {
+  const p = state.aiPreview, it = state.current; if (!p || !it) return;
+  if (p.res.validation && !p.res.validation.ok) return toast('A validação recusou esta alteração.');
+  if (manualVisual() && !confirm('Este fluxograma tem um desenho feito à mão no editor visual. Aplicar a alteração volta ao layout automático (o desenho manual é descartado). Continuar?')) return;
+  const a = aiData(it);
+  a.undo.push(it.code); if (a.undo.length > 50) a.undo.shift();
+  a.redo = [];
+  const adapt = p.res.adaptations || [];
+  const n = it.versions.length + 1;
+  const label = `Versão ${n}`;
+  it.code = p.code;
+  delete it.visual;
+  it.versions.push({ n, label, code: p.code, at: Date.now(), type: itemType(it), provider: p.res.provider, model: p.res.model || '', mode: p.res.effectiveMode, change: p.restore ? `Restaurada a ${p.restore}` : p.request, adaptations: adapt });
+  if (adapt.length) {
+    it.adaptations = [...(it.adaptations || []), ...adapt.map((x) => ({ version: label, text: x, at: Date.now() }))];
+    it.issues = [...(it.issues || []), ...adapt.map((x) => ({ level: 'interpretação', message: `Adaptação manual (${label}): ${x}` }))];
+  }
+  if (p.res.criteria && it.functional) it.functional.prerender = p.res.criteria;
+  state.aiPreview = null;
+  $('#aiPreviewBar').hidden = true;
+  if (aiState.selected && !new RegExp(`(^|\\s)${aiState.selected}[\\[({/]`, 'm').test(it.code)) aiState.selected = '';
+  state.view = computeView(it.code);
+  aiSay('bot', `✓ Alterações aplicadas (${label}).${adapt.length ? ' Marcada como adaptação manual.' : ''}`, { kind: 'applied' });
+  persistAI();
+  renderHeader();
+  await renderDiagram(true);
+  if (state.tab === 'code') fillEditor();
+  renderAssistant();
+}
+async function aiSetCode(code, note) {
+  const it = state.current;
+  it.code = code; delete it.visual;
+  state.view = computeView(code);
+  aiSay('bot', note, { kind: 'applied' });
+  persistAI();
+  renderHeader();
+  await renderDiagram(true);
+  if (state.tab === 'code') fillEditor();
+  renderAssistant();
+}
+async function aiUndo() {
+  const it = state.current, a = aiData(it);
+  if (state.aiPreview) await aiCancel(true);
+  if (!a.undo.length) { aiSay('bot', 'Não há alteração aplicada para desfazer.'); return renderAssistant(); }
+  a.redo.push(it.code);
+  await aiSetCode(a.undo.pop(), '↶ Última alteração desfeita.');
+}
+async function aiRedo() {
+  const it = state.current, a = aiData(it);
+  if (!a.redo.length) { aiSay('bot', 'Não há alteração desfeita para refazer.'); return renderAssistant(); }
+  a.undo.push(it.code);
+  await aiSetCode(a.redo.pop(), '↷ Alteração refeita.');
+}
+async function aiRestore() {
+  const it = state.current, a = aiData(it);
+  if (state.aiPreview) await aiCancel(true);
+  if (it.code === it.originalCode) { aiSay('bot', 'O fluxograma já está na versão original.'); return renderAssistant(); }
+  if (!confirm('Restaurar a versão original gerada a partir do documento? As versões editadas continuam na lista de versões.')) return;
+  a.undo.push(it.code); a.redo = [];
+  await aiSetCode(it.originalCode, '⟲ Versão original restaurada (as outras versões continuam na lista).');
+}
+function aiClear() {
+  const a = aiData();
+  if (a.chat.length && !confirm('Limpar a conversa? As versões e alterações aplicadas continuam salvas.')) return;
+  a.chat = []; persistAI(); renderAssistant();
+}
+async function aiShowVersion(i) {
+  const it = state.current, v = it.versions[i];
+  if (!v) return;
+  if (v.code === it.code) return toast('Esta já é a versão atual.');
+  if (state.aiPreview) await aiCancel(true);
+  state.aiPreview = { code: v.code, restore: v.label, request: `Restaurar ${v.label}`, showing: true, marked: [],
+    res: { message: `${v.label} · ${new Date(v.at).toLocaleString('pt-BR')} · ${v.change || ''}`, effectiveMode: 'lógica', validation: { ok: true, problems: [] }, adaptations: [], warnings: v.adaptations?.length ? ['Esta versão contém adaptação manual: ' + v.adaptations.join('; ')] : [], provider: 'local' } };
+  $('#aiPreviewBar').hidden = false;
+  await renderDiagram(true);
+  renderAssistant();
+}
+
+function initAssistant() {
+  if (!$('#aiPanel')) return;
+  $('#btnAI').onclick = () => ($('#aiPanel').hidden ? openAssistant() : closeAssistant());
+  $('#aiClose').onclick = closeAssistant;
+  $('#aiForm').onsubmit = (e) => { e.preventDefault(); aiSend(); };
+  $('#aiInput').addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); aiSend(); } });
+  $$('#aiMode button').forEach((b) => (b.onclick = () => { aiState.mode = b.dataset.mode; renderAssistant(); }));
+  $('#aiUndo').onclick = aiUndo; $('#aiRedo').onclick = aiRedo; $('#aiRestore').onclick = aiRestore; $('#aiClear').onclick = aiClear;
+  $('#aiVersions').onchange = (e) => { const i = e.target.value; e.target.value = ''; if (i !== '') aiShowVersion(Number(i)); };
+  $('#aiPvToggle').onclick = aiCompare;
+  $('#aiPvApply').onclick = aiApply;
+  $('#aiPvCancel').onclick = () => aiCancel();
+  api('/api/assistant/quick').then((q) => { aiState.quick = q; renderAssistant(); }).catch(() => {});
+  // toque (celular): o arrastar do canvas não é usado, então o clique chega direto
+  $('#diagram').addEventListener('click', (e) => { if (e.pointerType === 'touch' || e.detail === 0) aiPickNode(e.target.closest('g.vn[data-id], g.node[id^="flowchart-"]')); });
+}
+/** "Editar com IA": com o painel aberto, clicar num elemento do fluxograma limita o pedido a ele */
+function aiPickNode(g) {
+  if (!g || $('#aiPanel')?.hidden) return;
+  const id = g.dataset.id || (/^flowchart-(.+)-\d+$/.exec(g.id) || [])[1];
+  if (id && !/^(INICIO|FIM)/.test(id)) aiSelect(aiState.selected === id ? '' : id);
+}
