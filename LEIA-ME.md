@@ -16,6 +16,103 @@ Aplicação local que transforma documentações (PDFs do Confluence, manuais, p
 
 Não há `npm install`: o projeto não tem dependências, e o Mermaid e o pdf.js já estão em `public/vendor`. Tudo funciona sem internet.
 
+## Novidades da versão 4.4.0: ✨ Editar com Gemini (conversa real com IA)
+
+O "Ajustar com IA" foi substituído por uma conversa de verdade com o **Gemini** (Google), feita pelo servidor local.
+Agora são três formas de editar, cada uma com seu nome:
+
+| Botão | O que é |
+|---|---|
+| **✨ Editar com Gemini** | Conversa natural com a IA: você explica o que não ficou bom e o Gemini propõe a alteração. |
+| **⚡ Comandos rápidos locais** | Alterações simples, offline e **sem inteligência artificial** (o antigo "modo local"). |
+| **✎ Editor manual** | Edição direta no editor visual, sem mudanças em relação às versões anteriores. |
+
+### Configurar a chave (uma vez)
+1. Crie uma chave gratuita em https://aistudio.google.com/apikey.
+2. Escolha **uma** destas formas:
+   - abra um fluxograma, clique em **✨ Editar com Gemini**, cole a chave e clique em **Salvar no servidor local**;
+   - ou crie, na pasta do app, um arquivo `.env` com a linha `GEMINI_API_KEY=sua-chave`;
+   - ou defina a variável de ambiente `GEMINI_API_KEY` antes de abrir o `INICIAR.bat`.
+3. Opcional: escolha o modelo em `GEMINI_MODEL`. O padrão é `gemini-3.8-flash`; se ele não existir para a sua chave,
+   o app usa `gemini-flash-latest`.
+
+A chave fica **só no servidor local**: não vai para o HTML, para o JavaScript da página, para o navegador
+(localStorage) nem para o GitHub, porque o `.env` está no `.gitignore`. Sem chave, o painel mostra
+*"Gemini ainda não configurado. Configure sua chave para conversar e modificar o fluxograma."* e os comandos locais
+continuam disponíveis (sem fingir que são IA).
+
+### Como funciona
+- **Converse normalmente.** Exemplos de pedidos:
+  - *"Os nomes das fases não ficaram bons. Renomeie."*
+  - *"Essa atividade não deveria ser uma decisão."*
+  - *"Esse caminho deveria retornar para a validação."*
+  - *"Separe Usuário e Sistema."*
+  - *"Compare novamente com o PDF."*
+  - *"Deixe o resultado mais profissional."*
+  - *"Desfaça a última alteração."*
+
+  Não precisa de aspas nem de comandos exatos. Clique num elemento do fluxograma para falar só dele.
+- **A conversa mantém o contexto.** Depois de aplicar, você continua pedindo ajustes sobre o resultado atualizado.
+- **O que vai ao Gemini a cada mensagem:**
+  - o pedido e o tipo do fluxograma;
+  - a estrutura JSON atual;
+  - o texto do PDF e um resumo;
+  - o histórico da conversa e as versões anteriores;
+  - as regras do tipo e as adaptações já feitas;
+  - o elemento selecionado.
+
+  O painel avisa que o texto do PDF é enviado ao Gemini.
+- **O Gemini não mexe na imagem.** Ele devolve operações sobre a estrutura, como adicionar, atualizar, remover ou unir
+  nós, trocar o símbolo, mudar o responsável ou a fase, ligar ou desligar conexões, criar retornos e reorganizar o
+  visual. A resposta usa a **saída estruturada** da Gemini API com um esquema, e o servidor confere esse esquema de
+  novo. Se a resposta vier fora do formato, o app pede ao Gemini mais uma vez e, se ainda falhar, explica e não altera nada.
+- **Passos de cada pedido:**
+  1. o Gemini interpreta o pedido;
+  2. propõe as operações;
+  3. o servidor valida as operações;
+  4. aplica tudo numa cópia;
+  5. mostra a **prévia** com as diferenças;
+  6. espera você clicar em **Aplicar alterações**;
+  7. salva como uma nova **versão**.
+- **O fluxograma inteiro só é refeito** quando você pede ("Refaça o fluxograma"). Mesmo assim, aparece uma prévia antes.
+- **O tipo nunca muda sozinho.** Se o pedido não couber no tipo, o painel responde: *"Essa alteração não é compatível com o
+  tipo selecionado. Deseja adaptar o formato ou trocar o tipo de fluxograma?"*. O servidor bloqueia operações de raia
+  fora do Funcional mesmo se o Gemini as propuser.
+- **Fidelidade ao PDF.** Se a alteração não aparece no documento, o painel pergunta *"Essa alteração não aparece no
+  documento original. Deseja aplicá-la como adaptação manual?"*. A adaptação fica registrada na Análise e na versão.
+- **Validação antes de aplicar:**
+  - estrutura: Início e Fim, conexões, linhas soltas, elementos isolados, caminhos até o Fim;
+  - decisões: saídas coerentes, sem decisões inventadas;
+  - textos: limite de palavras, sem palavras cortadas;
+  - atividades preservadas, símbolos corretos e as regras do tipo.
+
+  Se a alteração falhar, nada é aplicado e o painel explica o problema. O Gemini recebe esse problema e propõe uma
+  correção, que aparece como nova prévia; se a correção também falhar, a prévia fica bloqueada.
+- **Interface mais simples:** sem escolher Visual/Texto/Lógica, porque o tipo de alteração é detectado sozinho.
+- **Comandos rápidos do Gemini:** Corrigir decisões · Organizar conexões · Reduzir textos · Remover duplicações ·
+  Corrigir símbolos · Organizar fases · Organizar responsáveis (Funcional) · Comparar com PDF · Melhorar visual ·
+  Refazer fluxograma.
+- **Aba Versões:**
+  - Original, Versão 2, Versão 3… com data, gerador, modelo, pedido e adaptações;
+  - **comparar** qualquer versão com a atual;
+  - **restaurar** qualquer versão e continuar a conversa a partir dela;
+  - **renomear** (✎);
+  - **Desfazer**, **Refazer** e **Restaurar original** (a Original nunca é sobrescrita).
+
+### Para desenvolvedores
+- **Rotas:**
+  - `GET /api/gemini/status` (`?check=1` testa a chave no Google);
+  - `POST /api/gemini/edit-flow` (devolve a prévia; nada é aplicado no servidor);
+  - `POST /api/gemini/key` (grava no `.env`);
+  - `POST /api/flow/diff`.
+- **Código:**
+  - `lib/gemini.js`: cliente da API, erros de chave, cota, indisponibilidade e esquema, e o `.env`;
+  - `lib/assistant.js`: `geminiEdit`, esquema, operações e validação.
+- **Testes** (`npm test`):
+  - `tests/gemini.js`: Gemini simulado num servidor local, com os 19 casos pedidos nos três tipos e dois documentos
+    (99 verificações);
+  - `tests/e2e_api.js`: as rotas do Gemini pelo servidor real.
+
 ## Novidades da versão 4.3.0: Assistente de Fluxograma (✨ Ajustar com IA)
 
 Ajuste o fluxograma conversando, sem perder o editor manual (o botão **Editar fluxograma** continua igual).

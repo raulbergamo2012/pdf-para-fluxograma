@@ -16,10 +16,27 @@ const { spawn } = require('child_process');
 
 const ROOT = process.env.FLUXO_ROOT || path.join(__dirname, '..');   // FLUXO_ROOT: testar outra cópia (ex.: versão antiga)
 const results = [];
+// Gemini simulado: responde no formato da API (generateContent) com uma operação de texto sobre o 1º passo
+const http = require('http');
+let GEM_PORT = 0;
+const gemCalls = [];
+const gemMock = http.createServer((req, res) => {
+  let b = ''; req.on('data', (c) => (b += c)); req.on('end', () => {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    if (req.method === 'GET') return res.end('{"name":"models/x"}');
+    const j = JSON.parse(b); gemCalls.push({ key: req.headers['x-goog-api-key'], body: j });
+    const t = j.contents[j.contents.length - 1].parts[0].text;
+    const ctx = JSON.parse(/CONTEXTO ATUAL \(JSON\):\n([\s\S]*?)\n\nPEDIDO DO USUÁRIO:/.exec(t)[1]);
+    const first = ctx.fluxograma.nodes.find((n) => n.type === 'process' || n.type === 'io');
+    const out = { intent: 'editar', changeKind: 'texto', message: 'Encurtei o primeiro texto.', operations: [{ op: 'update_node', id: first.id, label: 'Registrar pedido' }], warnings: [], requiresConfirmation: true };
+    res.end(JSON.stringify({ candidates: [{ content: { role: 'model', parts: [{ text: JSON.stringify(out) }] } }] }));
+  });
+});
 const t = async (name, fn) => { try { await fn(); results.push(['✔', name]); } catch (e) { results.push(['✘', `${name} — ${e.message.split('\n')[0]}`]); process.exitCode = 1; } };
 
 function start(dir, port) {
-  const p = spawn(process.execPath, ['server.js'], { cwd: dir, env: { ...process.env, PORT: String(port), NO_BROWSER: '1' }, stdio: ['ignore', 'pipe', 'pipe'] });
+  // Gemini: aponta para um servidor simulado local (nada vai ao Google; a chave de teste prevalece sobre um .env real)
+  const p = spawn(process.execPath, ['server.js'], { cwd: dir, env: { ...process.env, PORT: String(port), NO_BROWSER: '1', GEMINI_API_KEY: 'CHAVE-E2E-0123456789abcdefWXYZ', GEMINI_BASE_URL: `http://127.0.0.1:${GEM_PORT}/v1beta`, GEMINI_MODEL: '' }, stdio: ['ignore', 'pipe', 'pipe'] });
   let log = '';
   p.stdout.on('data', (d) => { log += d; });
   p.stderr.on('data', (d) => { log += d; });
@@ -43,6 +60,8 @@ const MANDATORY = [
 ];
 
 (async () => {
+  await new Promise((r) => gemMock.listen(0, '127.0.0.1', r));
+  GEM_PORT = gemMock.address().port;
   const port = 3400 + Math.floor(Math.random() * 300);
   const srv = start(ROOT, port);
   await srv.ready;
@@ -109,6 +128,28 @@ const MANDATORY = [
       assert(/Assistente tipo=raias/.test(srv.log()), 'registro do assistente no console');
     });
 
+    await t('Gemini pelo servidor real: status, edit-flow (prévia), diff; chave só no servidor', async () => {
+      const st = await (await fetch(`http://127.0.0.1:${port}/api/gemini/status`)).json();
+      assert(st.configured && st.key === '••••WXYZ' && !JSON.stringify(st).includes('CHAVE-E2E'), 'status mascara a chave: ' + JSON.stringify(st));
+      const text = 'Pedido\n1. O vendedor registra o pedido no sistema.\n2. O estoque separa os itens.\n3. A expedição envia a mercadoria.';
+      for (const type of ['processo', 'decisao', 'raias']) {
+        const g = await post(port, { text, title: 'Pedido', type });
+        const r = await (await fetch(`http://127.0.0.1:${port}/api/gemini/edit-flow`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ code: g.code, type, request: 'O primeiro texto ficou longo, encurte.', text, history: [{ role: 'user', text: 'oi' }, { role: 'bot', text: 'olá' }] }) })).json();
+        assert(r.previewCode && r.previewCode.includes('Registrar pedido') && r.validation.ok && r.type === type, `${type}: ` + JSON.stringify(r).slice(0, 300));
+        assert(new RegExp(`^%% tipo: ${type}`, 'm').test(r.previewCode), 'tipo preservado');
+        const d = await (await fetch(`http://127.0.0.1:${port}/api/flow/diff`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ from: g.code, to: r.previewCode }) })).json();
+        assert(d.diff.changed.length === 1, 'diff');
+      }
+      const last = gemCalls[gemCalls.length - 1];
+      assert(last.key === 'CHAVE-E2E-0123456789abcdefWXYZ', 'a chave vai do servidor para o Gemini no cabeçalho');
+      assert(last.body.contents.length === 3 && last.body.contents[0].role === 'user' && last.body.contents[1].role === 'model', 'histórico da conversa');
+      assert(/texto/.test(JSON.stringify(last.body.contents[2])) && last.body.generationConfig.responseFormat.text.schema, 'contexto + saída estruturada');
+      const html = await (await fetch(`http://127.0.0.1:${port}/`)).text();
+      assert(/Editar com Gemini/.test(html) && /Comandos rápidos locais/.test(html) && /Editor manual/.test(html), 'três opções com nomes claros');
+      assert(!/CHAVE-E2E/.test(html) && !/CHAVE-E2E/.test(await (await fetch(`http://127.0.0.1:${port}/app.js`)).text()), 'a chave nunca vai para a página');
+      assert(/Gemini tipo=raias/.test(srv.log()), 'registro no console');
+    });
+
     await t('arquivos da tela com "?v=" e sem cache', async () => {
       const res = await fetch(`http://127.0.0.1:${port}/`);
       const html = await res.text();
@@ -144,6 +185,7 @@ const MANDATORY = [
     } finally { s2.p.kill(); fs.rmSync(tmp, { recursive: true, force: true }); }
   });
 
+  gemMock.close();
   for (const [ok, name] of results) console.log(`${ok} ${name}`);
   console.log(results.every((r) => r[0] === '✔') ? `\n✔ ${results.length} testes de ponta a ponta aprovados` : '\n✘ há testes de ponta a ponta com falha');
 })();

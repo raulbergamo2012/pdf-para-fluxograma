@@ -18,7 +18,7 @@ const CDN = {
   worker: 'https://cdn.jsdelivr.net/npm/pdfjs-dist@6.2.108/legacy/build/pdf.worker.min.mjs',
   mermaid: 'https://cdn.jsdelivr.net/npm/mermaid@11.16.1/dist/mermaid.min.js',
 };
-const MODE_NAMES = { anthropic: 'Claude', openai: 'OpenAI', ollama: 'Ollama', regras: 'Regras', offline: 'Regras' };
+const MODE_NAMES = { anthropic: 'Claude', openai: 'OpenAI', ollama: 'Ollama', gemini: 'Gemini', regras: 'Regras', offline: 'Regras' };
 
 const state = {
   current: null,        // item aberto
@@ -1586,18 +1586,34 @@ function init() {
 init();
 
 
-// ================================================================ Assistente de Fluxograma (✨ Ajustar com IA)
+// ================================================================ Gemini — Assistente do Fluxograma
 /*
- * Conversa lateral que ajusta o fluxograma aberto em linguagem natural. O servidor devolve uma PRÉVIA (operações
- * controladas sobre a estrutura, já validadas); nada muda até o usuário clicar em "Aplicar alterações".
- * Versões: "Original" nunca é sobrescrita; cada alteração aplicada vira "Versão N" (com data, tipo, modelo e
- * adaptações). Desfazer/Refazer e "Restaurar original" usam essas versões. O editor manual continua igual.
+ * Três formas de editar, cada uma com seu nome:
+ *   ✨ Editar com Gemini      conversa natural com a IA do Google (Gemini API pelo servidor local; chave só no servidor)
+ *   ⚡ Comandos rápidos locais alterações simples, offline, SEM inteligência artificial
+ *   ✎ Editor manual           edição direta (sem mudanças)
+ * O Gemini devolve uma PRÉVIA (operações sobre a estrutura, já validadas); nada muda até "Aplicar alterações".
+ * Versões: "Original" nunca é sobrescrita; cada alteração aplicada vira "Versão N" (renomeável), com data, tipo,
+ * modelo, pedido e adaptações. Dá para comparar, restaurar qualquer versão e continuar conversando a partir dela.
  */
-const AI_MODES = { auto: 'Automático', visual: 'Visual', texto: 'Texto', 'lógica': 'Lógica' };
-const aiState = { mode: 'auto', selected: '', busy: false, quick: null };
+const AI_MODES = { visual: 'Visual', texto: 'Texto', 'lógica': 'Lógica' };
+const aiState = { tab: 'gemini', selected: '', busy: false, quick: null, gem: null };
+const GEMINI_QUICK = [
+  { label: 'Corrigir decisões', text: 'Revise as decisões: losango só onde o documento traz uma condição real com caminhos diferentes, e saídas coerentes.' },
+  { label: 'Organizar conexões', text: 'Organize melhor as conexões, sem mudar a lógica.' },
+  { label: 'Reduzir textos', text: 'Reduza os textos das caixas, sem perder o sentido.' },
+  { label: 'Remover duplicações', text: 'Remova duplicações desnecessárias, unindo caminhos repetidos.' },
+  { label: 'Corrigir símbolos', text: 'Corrija os símbolos conforme as regras deste tipo de fluxograma.' },
+  { label: 'Organizar fases', text: 'Os nomes e a organização das fases não ficaram bons. Melhore com base no documento.' },
+  { label: 'Organizar responsáveis', text: 'Organize os responsáveis nas raias corretas, conforme o documento.', types: ['raias'] },
+  { label: 'Comparar com PDF', text: 'Compare novamente o fluxograma com o PDF e diga o que ficou de fora ou não aparece no documento.' },
+  { label: 'Melhorar visual', text: 'Deixe o resultado mais profissional no visual, sem mudar a lógica.' },
+  { label: 'Refazer fluxograma', text: 'Refaça o fluxograma inteiro a partir do documento.' },
+];
 
 function aiData(item = state.current) {
-  if (!item.assistant) item.assistant = { chat: [], undo: [], redo: [] };
+  if (!item.assistant) item.assistant = { chat: [], localChat: [], undo: [], redo: [] };
+  if (!item.assistant.localChat) item.assistant.localChat = [];
   if (!item.versions?.length) {
     item.originalCode = item.originalCode || item.code;
     item.versions = [{ n: 1, label: 'Original', code: item.originalCode, at: item.createdAt || Date.now(), type: itemType(item), provider: item.provider, model: item.model || '', change: 'Gerado a partir do documento', adaptations: [] }];
@@ -1612,17 +1628,25 @@ function persistAI(extra = {}) {
   const it = state.current;
   updateItem(it.id, { assistant: it.assistant, versions: it.versions, originalCode: it.originalCode, code: it.code, adaptations: it.adaptations || [], issues: it.issues, functional: it.functional, visual: it.visual || null, ...extra });
 }
+const chatOf = (tab = aiState.tab) => (tab === 'local' ? aiData().localChat : aiData().chat);
 
-function openAssistant() {
+async function openAssistant(tab = 'gemini') {
   if (!state.current) return;
   aiData();
+  aiState.tab = tab;
   $('#aiPanel').hidden = false;
   document.body.classList.add('ai-open');
   renderAssistant();
-  aiEngineNote();
   setTimeout(() => $('#aiInput').focus(), 50);
   if (state.tab !== 'visual') setTab('visual');
   requestAnimationFrame(fit); setTimeout(fit, 250);   // o painel muda o espaço do fluxograma
+  showCanvasOnPhone();
+  await refreshGemini();
+}
+/** no celular o painel ocupa a parte de baixo: rola a página para o fluxograma ficar visível acima dele */
+function showCanvasOnPhone() {
+  if (window.innerWidth > 760) return;
+  setTimeout(() => { $('#canvas')?.scrollIntoView({ block: 'start', behavior: 'smooth' }); setTimeout(fit, 350); }, 120);
 }
 function closeAssistant() {
   const p = $('#aiPanel'); if (!p) return;
@@ -1631,40 +1655,60 @@ function closeAssistant() {
   aiSelect('');
   if (state.current) requestAnimationFrame(fit);
 }
-async function aiEngineNote() {
-  const st = state.status || await refreshStatus();
-  const box = $('#aiEngine');
-  if (!st) { box.className = 'ai-engine'; box.textContent = 'Servidor local desconectado.'; return; }
-  box.className = 'ai-engine ' + (st.provider === 'regras' ? 'local' : st.local ? 'local' : 'cloud');
-  box.innerHTML = st.provider === 'regras'
-    ? '🔒 <b>Modo local (sem IA)</b>: entende os comandos rápidos e pedidos diretos com aspas. Nada sai do computador.'
-    : st.local ? `🔒 <b>${esc(engineName(st))}</b> no seu computador: nada sai do computador.`
-    : `⚠️ <b>${esc(engineName(st))}</b> é um serviço externo: a estrutura do fluxograma e <b>trechos do documento</b> relacionados ao pedido serão enviados a ele. A chave de API fica só no servidor local.`;
+async function refreshGemini(check = false) {
+  try { aiState.gem = await api('/api/gemini/status' + (check ? '?check=1' : '')); }
+  catch { aiState.gem = { configured: false, ok: false, message: 'Servidor local desconectado.' }; }
+  renderAssistant();
+  return aiState.gem;
 }
 
 function renderAssistant() {
   const it = state.current; if (!it || $('#aiPanel').hidden) return;
-  const a = aiData(it), t = itemType(it);
+  const a = aiData(it), t = itemType(it), tab = aiState.tab, g = aiState.gem;
   $('#aiMeta').innerHTML = `<span class="type-tag">${esc(typeFull(it))}</span> <span class="ai-ver">Editando: <b>${esc(currentVersion(it))}</b></span>`;
-  $$('#aiMode button').forEach((b) => b.classList.toggle('active', b.dataset.mode === aiState.mode));
-  const quick = (aiState.quick && aiState.quick[t]) || [];
+  $$('#aiTabs button').forEach((b) => b.classList.toggle('active', b.dataset.tab === tab));
+  const chatTab = tab !== 'versions';
+  $('#aiMsgs').hidden = !chatTab; $('#aiVersionList').hidden = chatTab;
+  const needKey = tab === 'gemini' && g && !g.configured;
+  $('#gemSetup').hidden = !(tab === 'gemini' && g && (!g.configured || g.code === 'bad_key'));
+  if (!$('#gemSetup').hidden) $('#gemSetupMsg').textContent = g.configured ? g.message : 'Gemini ainda não configurado. Configure sua chave para conversar e modificar o fluxograma.';
+  $('#aiForm').hidden = !chatTab || needKey;
+  $('#aiChips').hidden = !chatTab || needKey;
+  // aviso: o que é IA e o que não é; o que sai do computador
+  const note = $('#aiEngine');
+  note.hidden = !chatTab;
+  if (tab === 'gemini') {
+    note.className = 'ai-engine cloud';
+    note.innerHTML = g?.configured
+      ? `✨ <b>Gemini</b> (${esc(g.model || '')}) — IA do Google. A cada mensagem, o <b>texto do PDF</b> e a estrutura do fluxograma são enviados ao Gemini. A chave fica só no servidor local.`
+      : '✨ <b>Gemini</b> — conversa com a IA do Google. Quando configurado, o texto do PDF e a estrutura do fluxograma são enviados ao Gemini a cada mensagem.';
+  } else if (tab === 'local') {
+    note.className = 'ai-engine local';
+    note.innerHTML = '⚡ <b>Comandos rápidos locais</b> — alterações simples, offline, <b>sem inteligência artificial</b>. Entendem só pedidos diretos, como os exemplos abaixo. Nada sai do computador.';
+  }
+  // comandos rápidos
+  const quick = tab === 'gemini' ? GEMINI_QUICK.filter((q) => !q.types || q.types.includes(t)) : ((aiState.quick && aiState.quick[t]) || []);
   $('#aiChips').innerHTML = quick.map((q) => `<button type="button" class="chip" data-q="${esc(q.text)}">${esc(q.label)}</button>`).join('');
   $$('#aiChips .chip').forEach((b) => (b.onclick = () => aiSend(b.dataset.q)));
-  const msgs = $('#aiMsgs');
-  msgs.innerHTML = a.chat.length ? a.chat.map(aiMsgHtml).join('') : `<div class="ai-empty">Peça um ajuste em linguagem natural ou use um comando rápido. Exemplos:<br>
-    <code>"Conferir dados" não é uma decisão</code><br><code>conecte "Corrigir" a "Informar valor"</code><br><code>reduza os textos das caixas</code>${isLaneType(t) ? '<br><code>mova "Pagar" para a raia "Financeiro"</code>' : ''}<br>
-    <small>Clique num elemento do fluxograma para editar só ele.</small></div>`;
-  if (state.aiPreview) msgs.insertAdjacentHTML('beforeend', aiPreviewHtml(state.aiPreview));
-  bindPreviewButtons();
-  msgs.scrollTop = msgs.scrollHeight;
+  $('#aiInput').placeholder = tab === 'gemini' ? 'Escreva o que não ficou bom… (ex.: essa atividade não deveria ser uma decisão)' : 'Ex.: "Conferir dados" não é uma decisão';
+  $('#aiSend').textContent = 'Enviar';
+  // conversa
+  if (chatTab) {
+    const list = chatOf(tab), msgs = $('#aiMsgs');
+    msgs.innerHTML = list.length ? list.map(aiMsgHtml).join('') : (tab === 'gemini'
+      ? `<div class="ai-empty">Explique com suas palavras o que não ficou bom. Por exemplo:<br><i>“Os nomes das fases não ficaram bons. Renomeie.”</i><br><i>“Essa atividade não deveria ser uma decisão.”</i><br><i>“Esse caminho deveria retornar para a validação.”</i><br><i>“Compare novamente com o PDF.”</i><br><small>Clique num elemento do fluxograma para falar só dele. Você sempre vê uma prévia antes de aplicar.</small></div>`
+      : `<div class="ai-empty">Comandos diretos (sem IA):<br><code>renomeie "X" para "Y"</code> · <code>remova "X"</code><br><code>"X" não é uma decisão</code> · <code>conecte "X" a "Y"</code><br><code>adicione "Y" depois de "X"</code>${t === 'raias' ? ' · <code>mova "X" para a raia "Y"</code>' : ''}</div>`);
+    if (state.aiPreview && state.aiPreview.tab === tab) msgs.insertAdjacentHTML('beforeend', aiPreviewHtml(state.aiPreview));
+    bindPreviewButtons();
+    msgs.scrollTop = msgs.scrollHeight;
+  } else renderVersions();
   $('#aiUndo').disabled = !a.undo.length; $('#aiRedo').disabled = !a.redo.length;
   $('#aiRestore').disabled = it.code === it.originalCode;
-  $('#aiVersions').innerHTML = `<option value="">Versões (${it.versions.length})</option>` + it.versions.map((v, i) => `<option value="${i}">${esc(v.label)} · ${new Date(v.at).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' })}${v.adaptations?.length ? ' · adaptação manual' : ''}${v.code === it.code ? ' (atual)' : ''}</option>`).join('');
-  $('#aiSelected').hidden = !aiState.selected;
-  if (aiState.selected) $('#aiSelected').innerHTML = `Editando só: <b>${esc(nodeLabel(aiState.selected))}</b> <button type="button" class="link" id="aiUnselect">×</button>`, $('#aiUnselect').onclick = () => aiSelect('');
+  $('#aiVerCount').textContent = it.versions.length;
+  $('#aiSelected').hidden = !aiState.selected || !chatTab;
+  if (aiState.selected) { $('#aiSelected').innerHTML = `Falando só de: <b>${esc(nodeLabel(aiState.selected))}</b> <button type="button" class="link" id="aiUnselect">×</button>`; $('#aiUnselect').onclick = () => aiSelect(''); }
 }
-const isLaneType = (t) => t === 'raias';
-const nodeLabel = (id) => (parseFlowchart(state.current.code).nodes?.get?.(id)?.label) || (new RegExp(`\\b${id}\\s*[\\[({/]+"?([^"\\])}/]+)`).exec(state.current.code) || [])[1] || id;
+const nodeLabel = (id) => (new RegExp(`(?:^|\\s)${id}\\s*[\\[({/]+"?([^"\\])}/]+)`, 'm').exec(state.current.code) || [])[1] || id;
 function aiMsgHtml(m) {
   const when = m.at ? new Date(m.at).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }) : '';
   return `<div class="ai-msg ${m.role}${m.kind ? ' ' + m.kind : ''}"><div class="ai-bubble">${esc(m.text).replace(/\n/g, '<br>')}</div><small>${esc(when)}${m.meta ? ' · ' + esc(m.meta) : ''}</small></div>`;
@@ -1675,28 +1719,29 @@ function aiPreviewHtml(p) {
   const v = r.validation || { ok: true, problems: [] };
   const adapt = r.adaptations || [];
   const counts = [d.added.length && `${d.added.length} adicionado(s)`, d.removed.length && `${d.removed.length} removido(s)`, d.changed.length && `${d.changed.length} modificado(s)`, (d.edgesAdded.length + d.edgesRemoved.length) && `${d.edgesAdded.length + d.edgesRemoved.length} conexão(ões) alterada(s)`].filter(Boolean);
+  const q = r.adaptationQuestion || 'Essa alteração não aparece no documento original. Deseja aplicá-la como adaptação manual?';
   return `<div class="ai-preview${v.ok ? '' : ' invalid'}">
-    <div class="ai-pv-head"><b>${p.restore ? 'Prévia da versão' : 'Prévia da alteração'}</b><span class="ai-pv-mode">${esc(AI_MODES[r.effectiveMode] || r.effectiveMode || '')}</span></div>
-    <p>${esc(r.message || '')}</p>
-    ${counts.length ? `<p class="muted">${esc(counts.join(' · '))}${r.effectiveMode === 'visual' ? '' : ''}</p>` : r.effectiveMode === 'visual' ? '<p class="muted">Só o visual muda: atividades e conexões continuam iguais.</p>' : ''}
+    <div class="ai-pv-head"><b>${p.restore ? 'Comparação de versões' : 'Prévia da alteração'}</b>${r.effectiveMode ? `<span class="ai-pv-mode">${esc(AI_MODES[r.effectiveMode] || r.effectiveMode)}</span>` : ''}</div>
+    <p>${esc(r.message || '').replace(/\n/g, '<br>')}</p>
+    ${counts.length ? `<p class="muted">${esc(counts.join(' · '))}</p>` : r.effectiveMode === 'visual' ? '<p class="muted">Só o visual muda: atividades e conexões continuam iguais.</p>' : ''}
     <ul class="ai-diff">${li(d.added, 'add', (x) => `+ ${esc(x.label)}${x.type === 'decision' ? ' (decisão)' : ''}`)}${li(d.removed, 'del', (x) => `− ${esc(x.label)}`)}${li(d.changed, 'mod', (x) => `~ ${esc(x.changes.join('; '))}`)}${li(d.edgesAdded, 'add', (x) => `+ conexão ${esc(x)}`)}${li(d.edgesRemoved, 'del', (x) => `− conexão ${esc(x)}`)}</ul>
-    ${adapt.length ? `<div class="ai-adapt"><b>Adaptação manual</b> (${/remove conteúdo/.test(r.adaptationQuestion || '') ? 'diferente do documento original' : 'não está no documento original'}):<ul>${adapt.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>${esc(r.adaptationQuestion || 'Essa alteração não foi encontrada no documento original. Deseja aplicá-la como adaptação manual?')}</div>` : ''}
-    ${(r.warnings || []).filter((w) => w !== r.adaptationQuestion && !/^Essa alteração (não foi encontrada|remove conteúdo)/.test(w)).map((w) => `<p class="ai-warn">⚠️ ${esc(w)}</p>`).join('')}
-    ${v.ok ? (v.fixes?.length ? `<p class="muted">Correção automática segura: ${esc(v.fixes.map((f) => f.message || f).join('; '))}</p>` : '') : `<div class="ai-invalid"><b>Validação recusou esta alteração</b> — ela deixaria o fluxograma inválido:<ul>${v.problems.map((x) => `<li>${esc(x.label)}${x.detail ? ': ' + esc(x.detail) : ''}</li>`).join('')}</ul>A correção automática segura não resolveu. Reformule o pedido (por exemplo, conectando o elemento a outro passo).</div>`}
+    ${adapt.length ? `<div class="ai-adapt"><b>Adaptação manual</b> (${/remove conteúdo/.test(q) ? 'diferente do documento original' : 'não aparece no documento original'}):<ul>${adapt.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>${esc(q)}</div>` : ''}
+    ${(r.warnings || []).filter((w) => w !== q && !/^Essa alteração (não aparece|não foi encontrada|remove conteúdo)/.test(w)).map((w) => `<p class="ai-warn">⚠️ ${esc(w)}</p>`).join('')}
+    ${v.ok ? (v.fixes?.length ? `<p class="muted">Correção automática segura: ${esc(v.fixes.map((f) => f.message || f).join('; '))}</p>` : '') : `<div class="ai-invalid"><b>Validação recusou esta alteração</b> — ela deixaria o fluxograma inválido:<ul>${v.problems.map((x) => `<li>${esc(x.label)}${x.detail ? ': ' + esc(x.detail) : ''}</li>`).join('')}</ul>Nada foi aplicado. Explique de outro jeito o que deseja.</div>`}
     <div class="ai-pv-actions">
-      <button type="button" class="btn-primary sm" id="aiApply"${v.ok ? '' : ' disabled'}>${adapt.length ? 'Aplicar como adaptação manual' : 'Aplicar alterações'}</button>
+      <button type="button" class="btn-primary sm" id="aiApply"${v.ok ? '' : ' disabled'}>${p.restore ? `Restaurar ${esc(p.restore)}` : adapt.length ? 'Aplicar como adaptação manual' : 'Aplicar alterações'}</button>
       <button type="button" class="btn-outline sm" id="aiCancel">Cancelar</button>
-      <button type="button" class="btn-outline sm" id="aiCompare">${p.showing ? 'Ver antes' : 'Ver depois'}</button>
+      <button type="button" class="btn-outline sm" id="aiCompare">${p.showing ? 'Comparar: ver antes' : 'Comparar: ver depois'}</button>
     </div></div>`;
 }
 function bindPreviewButtons() {
   const ap = $('#aiApply'); if (!ap) return;
   ap.onclick = aiApply; $('#aiCancel').onclick = () => aiCancel(); $('#aiCompare').onclick = aiCompare;
 }
-function aiSay(role, text, extra = {}) {
-  const a = aiData();
-  a.chat.push({ role, text, at: Date.now(), ...extra });
-  if (a.chat.length > 200) a.chat.splice(0, a.chat.length - 200);
+function aiSay(role, text, extra = {}, tab = aiState.tab) {
+  const list = chatOf(tab === 'versions' ? 'gemini' : tab);
+  list.push({ role, text, at: Date.now(), ...extra });
+  if (list.length > 200) list.splice(0, list.length - 200);
   persistAI();
 }
 function aiSelect(id) {
@@ -1708,78 +1753,114 @@ function aiSelect(id) {
 
 async function aiSend(text) {
   const it = state.current;
+  const tab = aiState.tab === 'versions' ? 'gemini' : aiState.tab;
   const request = String(text ?? $('#aiInput').value).trim();
   if (!request || aiState.busy || !it) return;
-  if (state.aiPreview) aiCancel(true);
+  if (tab === 'gemini' && aiState.gem && !aiState.gem.configured) { renderAssistant(); return toast(aiState.gem.message || 'Gemini ainda não configurado.'); }
+  if (state.aiPreview) aiCancel(true, 'Proposta anterior descartada.');
   $('#aiInput').value = '';
-  aiSay('user', request, aiState.selected ? { meta: 'sobre: ' + nodeLabel(aiState.selected) } : {});
+  const a = aiData(it);
+  const history = (tab === 'gemini' ? a.chat : a.localChat).slice(-20).map((m) => ({ role: m.role, text: m.text.slice(0, 1500) }));
+  aiSay('user', request, aiState.selected ? { meta: 'sobre: ' + nodeLabel(aiState.selected) } : {}, tab);
   aiState.busy = true; $('#aiSend').disabled = true;
-  $('#aiMsgs').insertAdjacentHTML('beforeend', '<div class="ai-msg bot typing"><div class="ai-bubble">Analisando o pedido…</div></div>');
+  renderAssistant();
+  $('#aiMsgs').insertAdjacentHTML('beforeend', `<div class="ai-msg bot typing"><div class="ai-bubble">${tab === 'gemini' ? 'O Gemini está analisando o pedido…' : 'Aplicando o comando local…'}</div></div>`);
   $('#aiMsgs').scrollTop = 1e9;
   try {
-    const a = aiData(it);
-    const res = await api('/api/assistant', {
-      code: it.code, type: itemType(it), request, mode: aiState.mode, text: it.sourceText || '', selected: aiState.selected,
-      history: a.chat.slice(-7, -1).map((m) => ({ role: m.role, text: m.text.slice(0, 400) })),
-    });
-    console.info(`[Assistente] tipo=${res.type} · modo=${res.effectiveMode || res.mode} · via=${res.provider}${res.model ? '/' + res.model : ''} · operações=${(res.applied || []).length}`, res);
-    if (res.externalNotice) aiSay('bot', res.externalNotice, { kind: 'notice' });
-    if (res.action) return aiClientAction(res.action, res.message);
-    const meta = res.provider === 'local' ? 'modo local' : (MODE_NAMES[res.provider] || res.provider) + (res.model ? ' · ' + res.model : '');
-    if (res.incompatibleRequest) {
-      aiSay('bot', res.message, { kind: 'incompatible', meta });
+    const res = tab === 'gemini'
+      ? await api('/api/gemini/edit-flow', {
+        code: it.code, type: itemType(it), request, text: it.sourceText || '', title: it.title, selected: aiState.selected, history,
+        versions: it.versions.map((v) => ({ label: v.label, at: v.at, change: v.change, adaptations: v.adaptations || [] })),
+        adaptations: it.adaptations || [], versionLabel: currentVersion(it),
+      })
+      : await api('/api/assistant', { code: it.code, type: itemType(it), request, mode: 'auto', text: it.sourceText || '', selected: aiState.selected, history, useAI: false });
+    console.info(`[${tab === 'gemini' ? 'Gemini' : 'Comandos locais'}] tipo=${res.type} · ${res.model || res.provider} · operações=${(res.applied || []).length}${res.error ? ' · erro ' + res.error : ''}`, res);
+    const meta = tab === 'gemini' ? `Gemini${res.model ? ' · ' + res.model : ''}` : 'comando local · sem IA';
+    if (res.error) {
+      aiSay('bot', res.message, { kind: 'error', meta: 'Gemini' }, tab);
+      if (res.error === 'no_key' || res.error === 'bad_key') await refreshGemini();
+    } else if (res.action) {
+      aiSay('bot', res.message, { meta }, tab);
+      await aiClientAction(res.action, tab);
+    } else if (res.incompatibleRequest) {
+      aiSay('bot', res.message, { kind: 'incompatible', meta }, tab);
     } else if (!res.previewCode || res.empty) {
-      aiSay('bot', res.message + ((res.warnings || []).length ? '\n' + res.warnings.map((w) => '⚠️ ' + w).join('\n') : ''), { meta });
+      aiSay('bot', res.message + ((res.warnings || []).length ? '\n' + res.warnings.map((w) => '⚠️ ' + w).join('\n') : ''), { meta }, tab);
     } else {
-      aiSay('bot', res.message, { meta });
+      aiSay('bot', res.message, { meta, kind: 'proposal' }, tab);
       const d = res.diff || {};
-      state.aiPreview = { code: res.previewCode, res, request, showing: true, marked: [...(d.added || []), ...(d.changed || [])].map((x) => x.id) };
+      state.aiPreview = { tab, code: res.previewCode, res, request, showing: true, marked: [...(d.added || []), ...(d.changed || [])].map((x) => x.id) };
       $('#aiPreviewBar').hidden = false;
       await renderDiagram(true);
+      showCanvasOnPhone();
     }
   } catch (e) {
-    aiSay('bot', '⚠️ ' + e.message, { kind: 'error' });
+    aiSay('bot', '⚠️ ' + e.message, { kind: 'error' }, tab);
   } finally {
     aiState.busy = false; $('#aiSend').disabled = false;
     renderAssistant();
   }
 }
-async function aiClientAction(action, message) {
+async function aiClientAction(action, tab = 'gemini') {
   if (action === 'undo') return aiUndo();
   if (action === 'redo') return aiRedo();
   if (action === 'restore') return aiRestore();
   if (action === 'clear') return aiClear();
-  if (action === 'regenerate') {
-    aiSay('bot', message);
-    if (!confirm('Refazer o fluxograma a partir do documento? A versão atual continua na lista de versões.')) { aiSay('bot', 'Cancelado: o fluxograma continua como estava.'); return; }
-    const it = state.current; aiData(it);
-    const keep = { versions: it.versions, originalCode: it.originalCode, assistant: it.assistant };
-    closeAssistant();
-    await reanalyze(it);
-    Object.assign(it, keep);
-    it.versions.push({ n: it.versions.length + 1, label: `Versão ${it.versions.length + 1}`, code: it.code, at: Date.now(), type: itemType(it), provider: it.provider, model: it.model || '', change: 'Fluxograma refeito a partir do documento', adaptations: [] });
-    persistAI();
-  }
+  if (action === 'regenerate') return tab === 'local' ? aiRegenerateLocal() : aiRegenerate();
+}
+/** comandos locais: "Refazer fluxograma" = "Gerar novamente" com o gerador das Configurações (sem Gemini) */
+async function aiRegenerateLocal() {
+  const it = state.current;
+  if (!confirm('Gerar o fluxograma novamente a partir do documento (gerador das Configurações)? A versão atual continua na lista de versões.')) return renderAssistant();
+  const keep = { versions: aiData(it) && it.versions, originalCode: it.originalCode, assistant: it.assistant, adaptations: it.adaptations };
+  closeAssistant();
+  await reanalyze(it);
+  Object.assign(it, keep);
+  if (!it.versions.some((v) => v.code === it.code)) it.versions.push({ n: it.versions.length + 1, label: `Versão ${it.versions.length + 1}`, code: it.code, at: Date.now(), type: itemType(it), provider: it.provider, model: it.model || '', change: 'Fluxograma gerado novamente a partir do documento', adaptations: [] });
+  persistAI();
+}
+/** "Refazer fluxograma": nova geração pelo Gemini, mostrada como PRÉVIA (a versão atual continua salva) */
+async function aiRegenerate() {
+  const it = state.current;
+  if (!it.sourceText) { aiSay('bot', 'O texto do documento não está guardado neste item: envie o PDF de novo para refazer.', { kind: 'error' }); return renderAssistant(); }
+  if (!confirm('Refazer o fluxograma inteiro a partir do documento com o Gemini? Você verá uma prévia antes de aplicar; a versão atual continua salva.')) { aiSay('bot', 'Cancelado: o fluxograma continua como estava.'); return renderAssistant(); }
+  aiState.busy = true; renderAssistant();
+  $('#aiMsgs').insertAdjacentHTML('beforeend', '<div class="ai-msg bot typing"><div class="ai-bubble">O Gemini está refazendo o fluxograma…</div></div>');
+  try {
+    const fresh = await api('/api/generate', { text: it.sourceText, title: it.title, type: itemType(it), provider: 'gemini', strictProvider: true, nonce: uid(), force: true });
+    if (fresh.type !== itemType(it)) throw new Error('o resultado veio com outro tipo de fluxograma');
+    const { diff } = await api('/api/flow/diff', { from: it.code, to: fresh.code });
+    const errs = (fresh.issues || []).filter((x) => x.level === 'erro').map((x) => x.message);
+    state.aiPreview = { tab: 'gemini', code: fresh.code, request: 'Refazer fluxograma', showing: true, marked: [], regenerated: fresh,
+      res: { message: `Fluxograma refeito pelo Gemini (${fresh.model || 'Gemini'}) a partir do documento.`, diff, effectiveMode: 'lógica', validation: { ok: !errs.length, problems: errs.map((m) => ({ label: m })) }, adaptations: [], warnings: fresh.warning ? [fresh.warning] : [], provider: 'gemini', model: fresh.model || '' } };
+    $('#aiPreviewBar').hidden = false;
+    aiSay('bot', 'Prévia do fluxograma refeito pronta. Confira e aplique se estiver bom.', { meta: 'Gemini', kind: 'proposal' }, 'gemini');
+    await renderDiagram(true);
+  } catch (e) {
+    aiSay('bot', '⚠️ Não foi possível refazer com o Gemini: ' + e.message, { kind: 'error' }, 'gemini');
+  } finally { aiState.busy = false; renderAssistant(); }
 }
 async function aiCompare() {
   const p = state.aiPreview; if (!p) return;
   p.showing = !p.showing;
-  $('#aiPreviewBar').querySelector('b').textContent = p.showing ? 'Prévia: depois da alteração' : 'Antes da alteração (atual)';
+  $('#aiPreviewBar').querySelector('b').textContent = p.showing ? (p.restore ? `Comparando: ${p.restore}` : 'Prévia: depois da alteração') : `Antes: ${currentVersion()} (atual)`;
   $('#aiPvToggle').textContent = p.showing ? 'Ver antes' : 'Ver depois';
   await renderDiagram(false);
   renderAssistant();
 }
-async function aiCancel(silent) {
-  if (!state.aiPreview) return;
+async function aiCancel(silent, note) {
+  const p = state.aiPreview; if (!p) return;
   state.aiPreview = null;
   $('#aiPreviewBar').hidden = true;
-  if (!silent) { aiSay('bot', 'Prévia cancelada: nada foi alterado.'); renderAssistant(); }
+  if (!silent || note) aiSay('bot', note || (p.restore ? 'Comparação fechada: nada foi alterado.' : 'Proposta cancelada: nada foi alterado.'), { kind: 'note' }, p.tab === 'versions' ? 'gemini' : p.tab);
+  if (!silent) renderAssistant();
   await renderDiagram(false);
 }
 async function aiApply() {
   const p = state.aiPreview, it = state.current; if (!p || !it) return;
   if (p.res.validation && !p.res.validation.ok) return toast('A validação recusou esta alteração.');
   if (manualVisual() && !confirm('Este fluxograma tem um desenho feito à mão no editor visual. Aplicar a alteração volta ao layout automático (o desenho manual é descartado). Continuar?')) return;
+  if (p.restore) { state.aiPreview = null; $('#aiPreviewBar').hidden = true; return aiRestoreVersion(p.versionIndex, true); }
   const a = aiData(it);
   a.undo.push(it.code); if (a.undo.length > 50) a.undo.shift();
   a.redo = [];
@@ -1788,28 +1869,29 @@ async function aiApply() {
   const label = `Versão ${n}`;
   it.code = p.code;
   delete it.visual;
-  it.versions.push({ n, label, code: p.code, at: Date.now(), type: itemType(it), provider: p.res.provider, model: p.res.model || '', mode: p.res.effectiveMode, change: p.restore ? `Restaurada a ${p.restore}` : p.request, adaptations: adapt });
+  it.versions.push({ n, label, code: p.code, at: Date.now(), type: itemType(it), provider: p.res.provider, model: p.res.model || '', mode: p.res.effectiveMode, change: p.request, adaptations: adapt });
   if (adapt.length) {
     it.adaptations = [...(it.adaptations || []), ...adapt.map((x) => ({ version: label, text: x, at: Date.now() }))];
     it.issues = [...(it.issues || []), ...adapt.map((x) => ({ level: 'interpretação', message: `Adaptação manual (${label}): ${x}` }))];
   }
-  if (p.res.criteria && it.functional) it.functional.prerender = p.res.criteria;
+  if (p.regenerated) Object.assign(it, { issues: p.regenerated.issues, functional: p.regenerated.functional, structure: p.regenerated.structure });
+  else if (p.res.criteria && it.functional) it.functional.prerender = p.res.criteria;
   state.aiPreview = null;
   $('#aiPreviewBar').hidden = true;
   if (aiState.selected && !new RegExp(`(^|\\s)${aiState.selected}[\\[({/]`, 'm').test(it.code)) aiState.selected = '';
   state.view = computeView(it.code);
-  aiSay('bot', `✓ Alterações aplicadas (${label}).${adapt.length ? ' Marcada como adaptação manual.' : ''}`, { kind: 'applied' });
+  aiSay('bot', `✓ Alterações aplicadas (${label}).${adapt.length ? ' Registrada como adaptação manual.' : ''} Pode continuar pedindo ajustes sobre este resultado.`, { kind: 'applied' }, p.tab === 'versions' ? 'gemini' : p.tab);
   persistAI();
   renderHeader();
   await renderDiagram(true);
   if (state.tab === 'code') fillEditor();
   renderAssistant();
 }
-async function aiSetCode(code, note) {
+async function aiSetCode(code, note, tab) {
   const it = state.current;
   it.code = code; delete it.visual;
   state.view = computeView(code);
-  aiSay('bot', note, { kind: 'applied' });
+  aiSay('bot', note, { kind: 'applied' }, tab);
   persistAI();
   renderHeader();
   await renderDiagram(true);
@@ -1825,52 +1907,99 @@ async function aiUndo() {
 }
 async function aiRedo() {
   const it = state.current, a = aiData(it);
+  if (state.aiPreview) await aiCancel(true);
   if (!a.redo.length) { aiSay('bot', 'Não há alteração desfeita para refazer.'); return renderAssistant(); }
   a.undo.push(it.code);
   await aiSetCode(a.redo.pop(), '↷ Alteração refeita.');
 }
 async function aiRestore() {
-  const it = state.current, a = aiData(it);
+  const it = state.current;
   if (state.aiPreview) await aiCancel(true);
   if (it.code === it.originalCode) { aiSay('bot', 'O fluxograma já está na versão original.'); return renderAssistant(); }
   if (!confirm('Restaurar a versão original gerada a partir do documento? As versões editadas continuam na lista de versões.')) return;
+  await aiRestoreVersion(0, true);
+}
+/** restaura qualquer versão (a conversa continua a partir dela; nenhuma versão é apagada) */
+async function aiRestoreVersion(i, confirmed) {
+  const it = state.current, a = aiData(it), v = it.versions[i];
+  if (!v) return;
+  if (v.code === it.code) return toast('Esta já é a versão atual.');
+  if (!confirmed && !confirm(`Restaurar "${v.label}"? A versão atual continua na lista.`)) return;
+  if (state.aiPreview) await aiCancel(true);
   a.undo.push(it.code); a.redo = [];
-  await aiSetCode(it.originalCode, '⟲ Versão original restaurada (as outras versões continuam na lista).');
+  await aiSetCode(v.code, `⟲ ${v.label} restaurada. A conversa continua a partir dela; as outras versões seguem salvas.`, aiState.tab === 'local' ? 'local' : 'gemini');
 }
 function aiClear() {
-  const a = aiData();
-  if (a.chat.length && !confirm('Limpar a conversa? As versões e alterações aplicadas continuam salvas.')) return;
-  a.chat = []; persistAI(); renderAssistant();
+  const list = chatOf(aiState.tab === 'versions' ? 'gemini' : aiState.tab);
+  if (list.length && !confirm('Limpar a conversa? As versões e alterações aplicadas continuam salvas.')) return;
+  list.length = 0; persistAI(); renderAssistant();
 }
-async function aiShowVersion(i) {
+async function aiCompareVersion(i) {
   const it = state.current, v = it.versions[i];
   if (!v) return;
   if (v.code === it.code) return toast('Esta já é a versão atual.');
   if (state.aiPreview) await aiCancel(true);
-  state.aiPreview = { code: v.code, restore: v.label, request: `Restaurar ${v.label}`, showing: true, marked: [],
-    res: { message: `${v.label} · ${new Date(v.at).toLocaleString('pt-BR')} · ${v.change || ''}`, effectiveMode: 'lógica', validation: { ok: true, problems: [] }, adaptations: [], warnings: v.adaptations?.length ? ['Esta versão contém adaptação manual: ' + v.adaptations.join('; ')] : [], provider: 'local' } };
+  let diff;
+  try { ({ diff } = await api('/api/flow/diff', { from: it.code, to: v.code })); } catch { diff = undefined; }
+  state.aiPreview = { tab: 'versions', code: v.code, restore: v.label, versionIndex: i, request: `Restaurar ${v.label}`, showing: true, marked: [...(diff?.added || []), ...(diff?.changed || [])].map((x) => x.id),
+    res: { message: `${v.label} · ${new Date(v.at).toLocaleString('pt-BR')} · ${v.change || ''}\nComparando com ${currentVersion(it)} (atual).`, diff, validation: { ok: true, problems: [] }, adaptations: [], warnings: v.adaptations?.length ? ['Esta versão contém adaptação manual: ' + v.adaptations.join('; ')] : [], provider: v.provider } };
   $('#aiPreviewBar').hidden = false;
+  $('#aiPreviewBar').querySelector('b').textContent = `Comparando: ${v.label}`;
   await renderDiagram(true);
   renderAssistant();
+}
+function renderVersions() {
+  const it = state.current, box = $('#aiVersionList'), cur = currentVersion(it);
+  const pv = state.aiPreview?.tab === 'versions' ? state.aiPreview : null;
+  box.innerHTML = `<p class="muted">A versão Original nunca é sobrescrita. Compare, restaure qualquer versão e continue a conversa a partir dela.</p>` +
+    it.versions.map((v, i) => ({ v, i })).reverse().map(({ v, i }) => `<div class="ai-vrow${v.label === cur && v.code === it.code ? ' current' : ''}">
+      <div class="ai-vmain"><b>${esc(v.label)}</b>${v.code === it.code ? ' <span class="ai-vcur">atual</span>' : ''}${v.adaptations?.length ? ' <span class="ai-vadapt">adaptação manual</span>' : ''}
+        <small>${new Date(v.at).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' })} · ${esc(MODE_NAMES[v.provider] || v.provider || '')}${v.model ? ' · ' + esc(v.model) : ''}</small>
+        <small class="ai-vchange">${esc(v.change || '')}</small></div>
+      <div class="ai-vact">${v.code === it.code ? '' : `<button type="button" data-vcmp="${i}">Comparar</button><button type="button" data-vres="${i}">Restaurar</button>`}<button type="button" data-vren="${i}" title="Renomear">✎</button></div>
+    </div>`).join('') + (pv ? aiPreviewHtml(pv) : '');
+  bindPreviewButtons();
+  $$('#aiVersionList [data-vcmp]').forEach((b) => (b.onclick = () => aiCompareVersion(+b.dataset.vcmp)));
+  $$('#aiVersionList [data-vres]').forEach((b) => (b.onclick = () => aiRestoreVersion(+b.dataset.vres)));
+  $$('#aiVersionList [data-vren]').forEach((b) => (b.onclick = () => {
+    const v = it.versions[+b.dataset.vren];
+    const name = prompt('Novo nome da versão:', v.label);
+    if (name && name.trim()) { v.label = name.trim().slice(0, 60); persistAI(); renderAssistant(); }
+  }));
+}
+async function saveGeminiKey(e) {
+  e.preventDefault();
+  const key = $('#gemKey').value.trim();
+  if (!key) return toast('Cole a chave da Gemini API.');
+  $('#gemSave').disabled = true; $('#gemSave').textContent = 'Conferindo…';
+  try {
+    const st = await api('/api/gemini/key', { key });
+    $('#gemKey').value = '';
+    aiState.gem = st;
+    toast(st.ok ? '✓ ' + st.message : '⚠️ ' + st.message, 5000);
+  } catch (err) { toast('⚠️ ' + err.message, 5000); }
+  finally { $('#gemSave').disabled = false; $('#gemSave').textContent = 'Salvar no servidor local'; renderAssistant(); }
 }
 
 function initAssistant() {
   if (!$('#aiPanel')) return;
-  $('#btnAI').onclick = () => ($('#aiPanel').hidden ? openAssistant() : closeAssistant());
+  $('#btnAI').onclick = () => (!$('#aiPanel').hidden && aiState.tab === 'gemini' ? closeAssistant() : openAssistant('gemini'));
+  $('#btnLocal').onclick = () => (!$('#aiPanel').hidden && aiState.tab === 'local' ? closeAssistant() : openAssistant('local'));
   $('#aiClose').onclick = closeAssistant;
+  $$('#aiTabs button').forEach((b) => (b.onclick = () => { aiState.tab = b.dataset.tab; renderAssistant(); }));
   $('#aiForm').onsubmit = (e) => { e.preventDefault(); aiSend(); };
   $('#aiInput').addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); aiSend(); } });
-  $$('#aiMode button').forEach((b) => (b.onclick = () => { aiState.mode = b.dataset.mode; renderAssistant(); }));
   $('#aiUndo').onclick = aiUndo; $('#aiRedo').onclick = aiRedo; $('#aiRestore').onclick = aiRestore; $('#aiClear').onclick = aiClear;
-  $('#aiVersions').onchange = (e) => { const i = e.target.value; e.target.value = ''; if (i !== '') aiShowVersion(Number(i)); };
   $('#aiPvToggle').onclick = aiCompare;
   $('#aiPvApply').onclick = aiApply;
   $('#aiPvCancel').onclick = () => aiCancel();
+  $('#gemSetup').onsubmit = saveGeminiKey;
+  $('#gemCheck').onclick = async () => { const st = await refreshGemini(true); toast((st.ok ? '✓ ' : '⚠️ ') + st.message, 5000); };
   api('/api/assistant/quick').then((q) => { aiState.quick = q; renderAssistant(); }).catch(() => {});
   // toque (celular): o arrastar do canvas não é usado, então o clique chega direto
   $('#diagram').addEventListener('click', (e) => { if (e.pointerType === 'touch' || e.detail === 0) aiPickNode(e.target.closest('g.vn[data-id], g.node[id^="flowchart-"]')); });
 }
-/** "Editar com IA": com o painel aberto, clicar num elemento do fluxograma limita o pedido a ele */
+/** com o painel aberto, clicar num elemento do fluxograma limita o pedido a ele */
 function aiPickNode(g) {
   if (!g || $('#aiPanel')?.hidden) return;
   const id = g.dataset.id || (/^flowchart-(.+)-\d+$/.exec(g.id) || [])[1];

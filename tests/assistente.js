@@ -154,7 +154,7 @@ async function test(name, fn) {
         const r = await ask(code, type, text, `adicione "Emitir certificado digital" depois de "${mid.label}"`);
         sound(r, type);
         assert(r.adaptations.length, 'marcada como adaptação');
-        assert(r.warnings.includes('Essa alteração não foi encontrada no documento original. Deseja aplicá-la como adaptação manual?'));
+        assert(r.warnings.includes('Essa alteração não aparece no documento original. Deseja aplicá-la como adaptação manual?'));
         assert(r.requiresConfirmation);
       });
       // 11. prévia cancelada: a prévia não altera o código recebido

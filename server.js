@@ -19,9 +19,12 @@ const { exec } = require('child_process');
  * IGUAL ao anterior (a tela era nova, o motor era o antigo). Cada resposta informa a versão, o esquema, a impressão
  * digital do motor e o prompt usados.
  */
-let detectStatus, probeOllama, generateWithAI, repairWithAI, chatWithAI, assistant, sanitizeMermaid, stripMeta, removedSummary,
+let detectStatus, probeOllama, generateWithAI, repairWithAI, chatWithAI, assistant, gemini, sanitizeMermaid, stripMeta, removedSummary,
   heuristicMermaid, TYPES, mergeAlternativeSteps, fixLanes, chooseType, finalize, summary, buildSystemPrompt, V;
 let ENGINE = { stamp: '', build: '', loadedAt: 0, reloads: -1 };
+// GEMINI_API_KEY (e outras) podem vir do arquivo .env da pasta do app — o git ignora esse arquivo
+require('./lib/gemini').loadDotEnv(__dirname);
+
 function refreshEngine() {
   const LIB = path.join(__dirname, 'lib');
   const stamp = require('./lib/version').libStamp();
@@ -29,6 +32,7 @@ function refreshEngine() {
   for (const k of Object.keys(require.cache)) if (k.startsWith(LIB + path.sep)) delete require.cache[k];
   ({ detectStatus, probeOllama, generateWithAI, repairWithAI, chatWithAI } = require('./lib/ai'));
   assistant = require('./lib/assistant');
+  gemini = require('./lib/gemini');
   ({ sanitizeMermaid } = require('./lib/sanitize'));
   ({ stripMeta, removedSummary } = require('./lib/docclean'));
   ({ heuristicMermaid, TYPES } = require('./lib/heuristic'));
@@ -257,7 +261,9 @@ async function apiGenerate(body) {
   const type = pick.type;
   if (text.length < 20) throw new Error('Não foi possível extrair texto suficiente do documento. Se o PDF for escaneado (imagem), exporte-o novamente com texto selecionável.');
 
-  const status = body.provider === 'regras' ? { provider: 'regras', model: '' } : await detectStatus(cfg);
+  const status = body.provider === 'regras' ? { provider: 'regras', model: '' }
+    : body.provider === 'gemini' ? { provider: 'gemini', model: gemini.config().model }   // "Refazer fluxograma" pelo Gemini
+    : await detectStatus(cfg);
   // camadas 3 e 4: todo código (Regras ou IA) passa pelo modelo estruturado e pela validação antes de ir à tela
   const genId = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
   const done = (r) => {
@@ -318,6 +324,7 @@ async function apiGenerate(body) {
     return done({ code, provider: status.provider, model: status.model, warning: [truncated ? 'Documento muito longo: apenas o início foi enviado à IA.' : '', laneNote].filter(Boolean).join(' ') });
   } catch (err) {
     console.error('  ! Falha na IA:', err.message);
+    if (body.strictProvider) throw err;   // pedido explícito ao Gemini: não troca de gerador em silêncio
     return viaRegras(`A IA falhou (${err.message}). Foi usado o modo Regras.`);
   }
 }
@@ -343,6 +350,31 @@ async function apiAssistant(body) {
   if (ai && !ai.local) out.externalNotice = `Trechos do documento e a estrutura do fluxograma foram enviados a um serviço externo (${ai.label}).`;
   console.log(`  ▸ Assistente tipo=${out.type} · modo=${out.effectiveMode || out.mode} · via=${out.provider} · operações=${(out.applied || []).length}${out.validation && !out.validation.ok ? ' · validação recusou' : ''}`);
   return out;
+}
+
+const fromMermaidLib = (code) => require('./lib/model').fromMermaid(code);
+
+/** conversa com o Gemini sobre o fluxograma aberto: devolve uma PRÉVIA (nada é aplicado no servidor) */
+async function apiGeminiEdit(body) {
+  const t0 = Date.now();
+  const out = await assistant.geminiEdit({
+    code: String(body.code || ''), type: body.type, request: String(body.request || '').slice(0, 4000),
+    text: String(body.text || '').slice(0, 400000), title: String(body.title || '').slice(0, 200),
+    selected: body.selected ? String(body.selected) : '', history: Array.isArray(body.history) ? body.history.slice(-20) : [],
+    versions: Array.isArray(body.versions) ? body.versions.slice(-20) : [], adaptations: Array.isArray(body.adaptations) ? body.adaptations.slice(-30) : [],
+    versionLabel: String(body.versionLabel || ''), content: Array.isArray(body.content) ? body.content : undefined,
+  }, gemini);
+  console.log(`  ▸ Gemini tipo=${out.type} · modelo=${out.model || gemini.config().model} · ${out.error ? 'ERRO ' + out.error : out.action ? 'ação ' + out.action : out.incompatibleRequest ? 'incompatível' : out.info ? 'resposta' : 'operações=' + (out.applied || []).length + (out.validation && !out.validation.ok ? ' · validação recusou' : '')} · ${Date.now() - t0} ms`);
+  return out;
+}
+
+/** grava a chave do Gemini no .env da pasta do app (nunca a devolve para a página) */
+async function apiGeminiKey(body) {
+  const key = String(body.key || '').trim();
+  if (key && !/^[\w.-]{20,200}$/.test(key)) throw new Error('Essa chave não parece uma chave da Gemini API.');
+  gemini.saveDotEnv(APP_DIR, 'GEMINI_API_KEY', key);
+  if (body.model !== undefined) gemini.saveDotEnv(APP_DIR, 'GEMINI_MODEL', String(body.model || '').trim());
+  return gemini.status(!!key && body.check !== false);
 }
 
 async function apiRepair(body) {
@@ -402,6 +434,11 @@ const ROUTES = {
   'POST /api/repair': apiRepair,
   'POST /api/assistant': apiAssistant,
   'GET /api/assistant/quick': async () => ({ processo: assistant.quickFor('processo'), decisao: assistant.quickFor('decisao'), raias: assistant.quickFor('raias') }),
+  // Gemini — Assistente do Fluxograma (a chave fica só no servidor: variável de ambiente ou .env)
+  'GET /api/gemini/status': async (_b, req) => gemini.status(new URL(req.url, 'http://x').searchParams.get('check') === '1'),
+  'POST /api/gemini/edit-flow': apiGeminiEdit,
+  'POST /api/gemini/key': apiGeminiKey,
+  'POST /api/flow/diff': async (b) => ({ diff: assistant.diff(fromMermaidLib(String(b.from || '')), fromMermaidLib(String(b.to || ''))) }),
   'POST /api/fetch-url': apiFetchUrl,
   'GET /api/vendor': async () => Object.fromEntries(VENDOR_FILES.map((f) => [f.name, fs.existsSync(path.join(VENDOR, f.name))])),
 };
@@ -416,7 +453,7 @@ const server = http.createServer(async (req, res) => {
   try {
     refreshEngine();   // regras/prompt alterados no disco entram já neste pedido
     const body = req.method === 'POST' ? await readBody(req) : {};
-    send(res, 200, await handler(body));
+    send(res, 200, await handler(body, req));
   } catch (err) {
     send(res, 400, { error: err.message || String(err) });
   }
