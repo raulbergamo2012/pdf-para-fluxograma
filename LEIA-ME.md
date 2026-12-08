@@ -16,6 +16,37 @@ Aplicação local que transforma documentações (PDFs do Confluence, manuais, p
 
 Não há `npm install`: o projeto não tem dependências, e o Mermaid e o pdf.js já estão em `public/vendor`. Tudo funciona sem internet.
 
+## Novidades da versão 4.7.0: "Analisar com Gemini" (o Gemini só avalia)
+
+**Ideia:** o Gemini virou avaliador. Ele lê o PDF e o fluxograma, dá uma **nota de 0 a 100** e explica **o que está
+bom** e **o que melhorar**. Ele **não altera nada**: você ajusta no **Editor manual**, salva e pede uma nova análise.
+
+- **Botão "✨ Analisar com Gemini"** acima do desenho, ao lado de "Editor manual". Saíram "Pedir ajuste", "Refazer",
+  "Comandos rápidos locais", o chat e as correções automáticas.
+- **Painel "Gemini — Análise do Fluxograma":**
+  - a nota, a classificação e uma frase de resultado;
+  - **O que está bom:** de 2 a 5 pontos fortes;
+  - **O que melhorar:** cada ponto com título curto, explicação, **"Como melhorar"** (uma instrução prática para o
+    Editor manual), **Localizar no fluxo**, **Por quê? / Ver no PDF** e **Ignorar**;
+  - **"Ver análise completa":** notas por critério, resumo e comparação.
+- **Rodapé do painel:** **✨ Analisar novamente** e **✏️ Abrir o Editor manual**.
+- **Depois de salvar no Editor manual com alguma mudança**, o painel abre com o aviso **"Você alterou o fluxograma desde a
+  última análise"** e o botão para analisar de novo. A nova análise mostra se a nota melhorou, o que foi **resolvido** e
+  se surgiu algo **novo**. As análises anteriores ficam guardadas.
+- **Salvar sem mudar nada não conta como alteração:** o app compara a estrutura (etapas, textos, ligações, raias e fases),
+  não o texto do código.
+
+**Editor manual corrigido** (necessário para a reavaliação funcionar):
+- **Raias:** no Funcional com raias, salvar fazia o código perder **todas as etapas**, porque a moldura do título
+  confundia "quem está dentro de quem". Corrigido.
+- **Anotações preservadas:** as fases (`%% etapa`) e as marcações das etapas (resultado final, erro) continuam depois
+  de salvar.
+- **Fases e grupos:** as faixas de fase das raias não viram mais "raias" falsas, e o grupo da etapa nos tipos Processo e
+  Decisão não se perde.
+- **Celular:** a barra do editor quebra em duas linhas e o botão **Salvar Edições** fica visível.
+- **Novo teste** (`tests/editor_roundtrip.mjs`): salvar sem mudanças preserva o fluxograma nos três tipos, e uma mudança
+  feita no editor chega ao código analisado.
+
 ## Novidades da versão 4.6.0: análise do Gemini mais clara e fácil de usar
 
 - **Sem falso alarme de raias:** quando o fluxograma é **Funcional simplificado (por etapas, sem raias)**, a falta de

@@ -127,7 +127,7 @@ const MANDATORY = [
       const cfg = await (await fetch(`http://127.0.0.1:${port}/api/config`)).json();
       assert(!/sk-|api[_-]?key"\s*:\s*"[^"]{8,}/i.test(JSON.stringify(cfg)), 'a configuração pública não expõe chaves');
       const js = await (await fetch(`http://127.0.0.1:${port}/app.js`)).text();
-      assert(/\/api\/assistant/.test(js) && !/x-api-key|Bearer /.test(js), 'a página nunca chama a IA diretamente nem usa chaves');
+      assert(/\/api\/gemini\/analyze/.test(js) && !/x-api-key|Bearer /.test(js), 'a página nunca chama a IA diretamente nem usa chaves');
       assert(/Assistente tipo=raias/.test(srv.log()), 'registro do assistente no console');
     });
 
@@ -160,7 +160,8 @@ const MANDATORY = [
       assert(last.body.contents.length === 3 && last.body.contents[0].role === 'user' && last.body.contents[1].role === 'model', 'histórico da conversa');
       assert(/texto/.test(JSON.stringify(last.body.contents[2])) && /FORMATO DA RESPOSTA[\s\S]*"intent"/.test(last.body.systemInstruction.parts[0].text), 'contexto + esquema da resposta');
       const html = await (await fetch(`http://127.0.0.1:${port}/`)).text();
-      assert(/Editar com Gemini/.test(html) && /Comandos rápidos locais/.test(html) && /Editor manual/.test(html), 'três opções com nomes claros');
+      assert(/Analisar com Gemini/.test(html) && /Editor manual/.test(html), 'Analisar com Gemini + Editor manual');
+      assert(!/Comandos rápidos locais|Pedir ajuste|id="aiRedoAll"|Sugestões de ajustes/.test(html), 'sem Pedir ajuste, Refazer e comandos locais');
       assert(!/CHAVE-E2E/.test(html) && !/CHAVE-E2E/.test(await (await fetch(`http://127.0.0.1:${port}/app.js`)).text()), 'a chave nunca vai para a página');
       assert(/Gemini tipo=raias/.test(srv.log()), 'registro no console');
     });

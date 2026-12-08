@@ -430,13 +430,24 @@ export function renderSVG(model, opts = {}) {
 }
 
 // ------------------------------------------------------------------ visual → Mermaid (estrutura)
+/** caixas do desenho que são grupos do processo (raias, etapas, grupos do usuário); moldura do título, faixas de
+ *  fase das raias e caixas sem nome são só desenho */
+export function groupContainers(model) {
+  return model.nodes.filter((n) => n.shape === 'container' && n.id !== 'TITULO' && !/^ETAPA_/.test(n.id) && String(n.text || '').trim());
+}
 export function visualToMermaid(model, direction = 'TD') {
   const enc = (s) => String(s ?? '').replace(/"/g, "'").replace(/#/g, '#35;').replace(/</g, '#lt;').replace(/>/g, '#gt;')
     .split('\n').map((l) => l.trim()).filter(Boolean).join('<br/>') || ' ';
   const flow = model.nodes.filter((n) => SHAPES[n.shape]?.mermaid || ['note', 'card', 'document', 'cloud', 'callout', 'tape', 'internal', 'cube', 'step', 'trapezoid', 'triangle', 'delay', 'stored', 'square'].includes(n.shape));
-  const conts = model.nodes.filter((n) => n.shape === 'container');
-  const inside = (c, n) => n.x + n.w / 2 > c.x && n.x + n.w / 2 < c.x + c.w && n.y + n.h / 2 > c.y && n.y + n.h / 2 < c.y + c.h;
+  // a moldura do título das raias (TITULO) não é um grupo do processo: as raias ficam no primeiro nível
+  // a moldura do título (TITULO) e as faixas de fase das raias (ETAPA_…) são só desenho: as fases continuam nas
+  // anotações "%% etapa" do código (ver keepMeta) e as raias ficam no primeiro nível
+  const conts = groupContainers(model);
   const area = (c) => c.w * c.h;
+  const inside = (c, n) => n.shape === 'container'
+    // contêiner dentro de contêiner: só se couber inteiro e for menor (evita ciclos entre caixas sobrepostas)
+    ? area(c) > area(n) && n.x >= c.x - 1 && n.y >= c.y - 1 && n.x + n.w <= c.x + c.w + 1 && n.y + n.h <= c.y + c.h + 1
+    : n.x + n.w / 2 > c.x && n.x + n.w / 2 < c.x + c.w && n.y + n.h / 2 > c.y && n.y + n.h / 2 < c.y + c.h;
   const parentOf = (n, pool) => pool.filter((c) => c !== n && inside(c, n)).sort((a, b) => area(a) - area(b))[0] || null;
   const safe = (id) => (/^(end|graph|subgraph|style|class|click)$/i.test(id) ? id + '_n' : id);
   const dir = direction === 'LR' ? 'LR' : 'TB';
@@ -464,6 +475,59 @@ export function visualToMermaid(model, direction = 'TD') {
   if (term.length) { L.push('    classDef inicioFim fill:#E8F5E9,stroke:#2E7D32,stroke-width:2px,color:#1B5E20'); L.push(`    class ${term.join(',')} inicioFim`); }
   if (dec.length) { L.push('    classDef decisao fill:#FFF8E1,stroke:#F9A825,stroke-width:2px,color:#5D4037'); L.push(`    class ${dec.join(',')} decisao`); }
   return L.join('\n') + '\n';
+}
+
+/**
+ * O código gerado pelo desenho não traz as anotações do original: tipo e fases (%% …) e as marcações das etapas
+ * (resultado final, erro…). Elas são copiadas para as etapas que continuam no desenho — assim a análise do Gemini
+ * e as regras do projeto enxergam o mesmo fluxograma depois de salvar.
+ */
+export function keepMeta(oldCode, code, model) {
+  const ids = new Set(model.nodes.map((n) => n.id));
+  const head = String(oldCode).split('\n').filter((l) => /^\s*%%/.test(l)).map((l) => {
+    const m = /^(\s*%%\s*etapa:\s*.+?\s*::)(.*)$/i.exec(l);
+    if (!m) return l;
+    const keep = m[2].split(/\s+/).filter((id) => id && ids.has(id));
+    return keep.length ? `${m[1]} ${keep.join(' ')}` : null;
+  }).filter(Boolean);
+  const defs = new Map(), cls = [];
+  for (const l of String(oldCode).split('\n')) {
+    const d = /^\s*classDef\s+(\w+)\s/.exec(l);
+    if (d && !['inicioFim', 'decisao'].includes(d[1])) defs.set(d[1], l.trim());
+    const c = /^\s*class\s+([\w,]+)\s+(\w+)\s*$/.exec(l);
+    if (c && defs.has(c[2])) { const keep = c[1].split(',').filter((id) => ids.has(id)); if (keep.length) cls.push([keep.join(','), c[2]]); }
+  }
+  const extra = cls.length ? [...new Set(cls.map(([, n]) => defs.get(n)))].map((l) => '    ' + l).concat(cls.map(([i, n]) => `    class ${i} ${n}`)).join('\n') + '\n' : '';
+  return (head.length ? head.join('\n') + '\n' : '') + restoreGroups(oldCode, code, model) + extra;
+}
+
+/** grupos do original (ex.: a etapa "Cadastro" num fluxograma de Decisão) que o desenho não mostra como caixa */
+function restoreGroups(oldCode, code, model) {
+  const contIds = new Set(groupContainers(model).map((n) => n.id));
+  const contTexts = new Set(groupContainers(model).map((n) => String(n.text || '').trim()));
+  const groups = [];
+  let depth = 0, cur = null;
+  for (const l of String(oldCode).split('\n')) {
+    const sg = /^\s*subgraph\s+([\w-]+)\s*(?:\["?([^"\]]*)"?\])?/.exec(l);
+    if (sg) { depth++; if (depth === 1) { cur = { id: sg[1], title: (sg[2] || sg[1]).trim(), members: [] }; groups.push(cur); } continue; }
+    if (/^\s*end\s*$/.test(l)) { depth = Math.max(0, depth - 1); if (!depth) cur = null; continue; }
+    const nd = depth === 1 && cur && /^\s*([A-Za-z_][\w]*)\s*(?:\(\[|\[\/|\[\(|\[|\{|\(\(|\(|>)/.exec(l);
+    if (nd && !/-->|-\.->|==>/.test(l)) cur.members.push(nd[1]);
+  }
+  const lost = groups.filter((g) => !contIds.has(g.id) && !contTexts.has(g.title) && g.members.length);
+  if (!lost.length) return code;
+  let lines = String(code).split('\n');
+  const blocks = [];
+  for (const g of lost) {
+    const idx = lines.map((l, i) => [l, i]).filter(([l]) => { const m = /^ {4}([A-Za-z_][\w]*)\s*(?:\(\[|\[\/|\[\(|\[|\{|\(\(|\(|>)/.exec(l); return m && g.members.includes(m[1]) && !/-->|-\.->/.test(l); }).map(([, i]) => i);
+    if (!idx.length) continue;
+    blocks.push([`    subgraph ${g.id}["${g.title.replace(/"/g, "'")}"]`, '        direction TB', ...idx.map((i) => '    ' + lines[i]), '    end']);
+    const drop = new Set(idx);
+    lines = lines.filter((_, i) => !drop.has(i));
+  }
+  const at = lines.findIndex((l) => /^\s*flowchart\s/.test(l)) + 1;
+  lines.splice(at, 0, ...blocks.flat());
+  return lines.join('\n');
 }
 
 export function cloneModel(m) { return JSON.parse(JSON.stringify(m)); }

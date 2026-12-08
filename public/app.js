@@ -4,7 +4,7 @@
 import { parseFlowchart, analyze, summarize } from './graph.mjs';
 import { beautifyFlowchart } from './route.mjs';
 import { VisualEditor, importFromMermaid } from './visual-editor.mjs';
-import { renderSVG, visualToMermaid, cloneModel, routeEdge } from './visual-model.mjs';
+import { renderSVG, visualToMermaid, keepMeta, cloneModel, routeEdge } from './visual-model.mjs';
 import { autoLayout, codeType } from './swimlane.mjs';
 import { laneInfo, applyLaneEdits } from './functional.mjs';
 
@@ -670,7 +670,8 @@ async function saveEdit() {
   item.visual = model;
   delete item.visualAuto;
   let code = visualToMermaid(model, item.code.match(/^\s*flowchart\s+(\w+)/m)?.[1] || 'TD');
-  if (itemType(item) === 'raias') code = '%% tipo: raias\n' + code;
+  code = keepMeta(item.code, code, model);
+  if (itemType(item) === 'raias' && !/^%%\s*tipo:/m.test(code)) code = '%% tipo: raias\n' + code;
   // o código Mermaid acompanha a estrutura (blocos, ligações e textos) do desenho
   let codeOk = false;
   try { codeOk = (await isValid(await loadMermaid(), code)).valid; } catch { /* mantém o código anterior */ }
@@ -681,7 +682,8 @@ async function saveEdit() {
   renderHeader();
   await renderDiagram(true);
   renderHistory();
-  toast('✓ Edições salvas! O “Baixar” (PNG, SVG, HTML) agora sai exatamente como você desenhou.', 5000);
+  toast(lastReport() ? '✓ Edições salvas! Peça ao Gemini para analisar de novo e ver a nova nota.' : '✓ Edições salvas! O “Baixar” (PNG, SVG, HTML) agora sai exatamente como você desenhou.', 5000);
+  afterManualSave();
   const exp = $('#btnExport');
   exp.classList.remove('pulse'); void exp.offsetWidth; exp.classList.add('pulse');
 }
@@ -1531,7 +1533,7 @@ function init() {
   $('#search').oninput = renderHistory;
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape') { closeSidebar(); $('#exportMenu').hidden = true; } });
   // modo de edição
-  $('#btnEdit').onclick = () => { if (state.aiPreview) aiCancel(true); startEdit(); };
+  $('#btnEdit').onclick = () => { closeAssistant(); startEdit(); };
   initAssistant();
   $('#veSave').onclick = saveEdit;
   $('#veCancel').onclick = cancelEdit;
@@ -1586,64 +1588,49 @@ function init() {
 init();
 
 
-// ================================================================ Gemini — Assistente do Fluxograma (revisor e copiloto)
+// ================================================================ Gemini — Análise do Fluxograma
 /*
- * Fluxo principal:  Analisar → notas e problemas → o usuário escolhe o que corrigir → prévia validada → Aplicar
- *                   → nova análise (nota anterior × nova) → novos pedidos pelo chat → Refazer só quando necessário.
- * Três formas de editar, cada uma com seu nome: ✨ Gemini (IA, pelo servidor local; chave só no servidor),
- * ⚡ Comandos rápidos locais (offline, SEM inteligência artificial) e o Editor manual (sem mudanças).
- * Nada é aplicado sem "Aplicar"; a versão Original nunca é sobrescrita.
+ * O Gemini só AVALIA: lê o PDF e o fluxograma, dá uma nota de 0 a 100 e diz o que está bom e o que melhorar.
+ * Ele não altera nada. A pessoa ajusta no Editor manual, salva e pede uma nova análise (que compara com a anterior).
+ * A chave do Gemini fica só no servidor local.
  */
-const AI_MODES = { visual: 'Visual', texto: 'Texto', 'lógica': 'Lógica' };
-const SEV = { critico: { name: 'Problemas críticos', one: 'Crítico', cls: 'crit' }, melhoria: { name: 'Melhorias recomendadas', one: 'Melhoria', cls: 'imp' }, adaptacao: { name: 'Adaptações (não comprovadas pelo PDF)', one: 'Adaptação', cls: 'adp' } };
+const SEV = { critico: { one: 'Importante', cls: 'crit', icon: 'ti-alert-circle' }, melhoria: { one: 'Melhoria', cls: 'imp', icon: 'ti-bulb' }, adaptacao: { one: 'Não está no PDF', cls: 'adp', icon: 'ti-help-circle' } };
 const CAT_NAMES = { fidelidade: 'Fidelidade ao documento', logica: 'Lógica do processo', decisoes: 'Decisões e caminhos', visual: 'Organização visual', textos: 'Clareza dos textos', regrasTipo: 'Regras do tipo selecionado' };
 const CLASS_CLS = { 'Aprovado': 'ok', 'Bom, com ajustes': 'good', 'Requer revisão': 'warn', 'Problemas críticos': 'bad' };
-const REDO_CONFIRM = 'O fluxograma será reconstruído com base no documento. A versão atual será preservada. Deseja continuar?';
-const aiState = { mode: 'gemini', overlay: '', selected: '', busy: '', quick: null, gem: null, error: null, open: new Set(), pdfOpen: new Set(), more: new Set(), choose: false, showIgnored: false, sel: new Set() };
-const GEMINI_QUICK = [
-  { label: 'Corrigir somente os problemas críticos', text: 'Corrija somente os problemas críticos da última análise.' },
-  { label: 'Corrigir decisões', text: 'Revise as decisões: losango só onde o documento traz uma condição real com caminhos diferentes, e saídas coerentes.' },
-  { label: 'Organizar conexões', text: 'Organize melhor as conexões, sem mudar a lógica.' },
-  { label: 'Reduzir textos', text: 'Reduza os textos das caixas, sem perder o sentido.' },
-  { label: 'Deixar o fluxo mais resumido', text: 'Deixe o fluxo mais resumido, sem perder atividades obrigatórias do documento.' },
-  { label: 'Remover duplicações', text: 'Remova duplicações desnecessárias, unindo caminhos repetidos.' },
-  { label: 'Corrigir símbolos', text: 'Corrija os símbolos conforme as regras deste tipo de fluxograma.' },
-  { label: 'Trocar o nome das fases', text: 'Os nomes das fases não ficaram bons. Melhore com base no documento.' },
-  { label: 'Separar os responsáveis', text: 'Organize os responsáveis nas raias corretas, conforme o documento.', types: ['raias'] },
-  { label: 'Comparar novamente com o PDF', text: 'Compare novamente o fluxograma com o PDF e diga o que ficou de fora ou não aparece no documento.' },
-  { label: 'Melhorar o visual', text: 'Deixe o resultado mais profissional no visual, sem mudar a lógica.' },
-];
-const hashCode = (s) => { let h = 5381; for (let i = 0; i < s.length; i++) h = ((h << 5) + h + s.charCodeAt(i)) | 0; return (h >>> 0).toString(36); };
+const aiState = { overlay: '', busy: '', gem: null, error: null, open: new Set(), showIgnored: false, showOld: false };
+const hashText = (s) => { let h = 5381; for (let i = 0; i < s.length; i++) h = ((h << 5) + h + s.charCodeAt(i)) | 0; return (h >>> 0).toString(36); };
+/** "impressão digital" da estrutura (etapas, textos, símbolos, ligações, raias e fases): salvar no Editor manual sem
+ *  mudar nada reescreve o código, mas não conta como alteração */
+function hashCode(code) {
+  const out = [], stack = [];
+  for (const raw of String(code).split('\n')) {
+    const l = raw.trim();
+    if (!l || /^(direction|classDef|class|style|linkStyle|flowchart|graph)\b/.test(l)) continue;
+    const sg = /^subgraph\s+[\w-]+\s*(?:\["?([^"\]]*)"?\])?/.exec(l);
+    if (sg) { stack.push((sg[1] || '').trim()); continue; }
+    if (l === 'end') { stack.pop(); continue; }
+    if (/^%%\s*etapa:/i.test(l)) { out.push(l.replace(/\s+/g, ' ')); continue; }
+    if (/^%%/.test(l)) continue;
+    out.push(/--|==/.test(l) ? l.replace(/\s+/g, ' ') : `${stack[stack.length - 1] || ''}>${l.replace(/\s+/g, ' ')}`);
+  }
+  return hashText(out.sort().join('\n'));
+}
 
 function aiData(item = state.current) {
-  if (!item.assistant) item.assistant = { chat: [], localChat: [], undo: [], redo: [] };
-  const a = item.assistant;
-  a.localChat = a.localChat || []; a.reports = a.reports || [];
-  if (!item.versions?.length) {
-    item.originalCode = item.originalCode || item.code;
-    item.versions = [{ n: 1, label: 'Original', code: item.originalCode, at: item.createdAt || Date.now(), type: itemType(item), provider: item.provider, model: item.model || '', change: 'Gerado a partir do documento', adaptations: [] }];
-  }
-  return a;
+  if (!item.assistant) item.assistant = {};
+  item.assistant.reports = item.assistant.reports || [];
+  return item.assistant;
 }
-const currentVersion = (item = state.current) => {
-  const v = (item.versions || []).slice().reverse().find((x) => x.code === item.code);
-  return v ? v.label : (item.versions?.length ? 'Versão editada no código' : 'Original');
-};
-const versionOf = (item = state.current) => (item.versions || []).slice().reverse().find((x) => x.code === item.code);
 const lastReport = () => { const a = aiData(); return a.reports[a.reports.length - 1] || null; };
 const reportIsCurrent = (r) => r && r.codeHash === hashCode(state.current.code);
 const shortType = (it) => typeFull(it).replace(/^Fluxograma\s+/i, '').replace(/\s*\(.*\)\s*$/, '');
-function persistAI(extra = {}) {
-  const it = state.current;
-  updateItem(it.id, { assistant: it.assistant, versions: it.versions, originalCode: it.originalCode, code: it.code, adaptations: it.adaptations || [], issues: it.issues, functional: it.functional, visual: it.visual || null, ...extra });
-}
-const chatOf = (mode = aiState.mode) => (mode === 'local' ? aiData().localChat : aiData().chat);
+function persistAI() { const it = state.current; updateItem(it.id, { assistant: it.assistant }); }
 
 // ---------------------------------------------------------------- abrir / fechar
-async function openAssistant(mode = 'gemini') {
+async function openAssistant() {
   if (!state.current) return;
   aiData();
-  aiState.mode = mode; aiState.overlay = ''; aiState.error = null;
+  aiState.overlay = ''; aiState.error = null;
   $('#aiPanel').hidden = false;
   document.body.classList.add('ai-open');
   renderAssistant();
@@ -1659,9 +1646,8 @@ function showCanvasOnPhone() {
 }
 function closeAssistant() {
   const p = $('#aiPanel'); if (!p) return;
-  if (state.aiPreview) aiCancel(true);
   p.hidden = true; document.body.classList.remove('ai-open');
-  aiSelect('');
+  aiHighlight('');
   if (state.current) requestAnimationFrame(fit);
 }
 async function refreshGemini(check = false) {
@@ -1670,489 +1656,160 @@ async function refreshGemini(check = false) {
   renderAssistant();
   return aiState.gem;
 }
+/** depois de salvar no Editor manual: o painel abre com o convite para analisar de novo */
+function afterManualSave() {
+  if (lastReport() && !reportIsCurrent(lastReport())) openAssistant();
+}
 
 // ---------------------------------------------------------------- desenho do painel
 function renderAssistant() {
   const it = state.current; if (!it || $('#aiPanel').hidden) return;
   aiData(it);
-  const local = aiState.mode === 'local', g = aiState.gem;
-  $('#aiTitle').textContent = local ? '⚡ Comandos rápidos locais' : 'Gemini — Assistente do Fluxograma';
-  $('#aiType').textContent = local ? 'sem inteligência artificial · ' + shortType(it) : shortType(it);
+  const g = aiState.gem, needKey = g && !g.configured;
+  $('#aiType').textContent = shortType(it);
   $('#aiType').title = typeFull(it);
-  $('#aiVerBtn').textContent = currentVersion(it) + ' ▾';
-  $('#aiActions').hidden = local;
-  $('#aiSwitch').textContent = local ? '✨ Abrir o Gemini' : '';
-  $('#aiSwitch').hidden = !local;
-  const needKey = !local && g && !g.configured;
-  $('#gemSetup').hidden = !(aiState.overlay === 'key' || (!local && !aiState.overlay && needKey));
+  $('#gemSetup').hidden = !(aiState.overlay === 'key' || (!aiState.overlay && needKey));
   $('#aiInfo').hidden = aiState.overlay !== 'info';
-  $('#aiVersionList').hidden = aiState.overlay !== 'versions';
   $('#aiMsgs').hidden = !!aiState.overlay || needKey;
-  $('#aiFootMain').hidden = needKey && !aiState.overlay;
-  $$('#aiActions button').forEach((b) => { b.disabled = !!aiState.busy || needKey; });
+  $('#aiFoot').hidden = !!aiState.overlay || needKey;
   if (aiState.overlay === 'info') renderInfo();
-  if (aiState.overlay === 'versions') renderVersions();
   if (!aiState.overlay && !needKey) renderFeed();
-  // sugestões de ajustes (menu)
-  const t = itemType(it);
-  const quick = local ? ((aiState.quick && aiState.quick[t]) || []) : GEMINI_QUICK.filter((q) => !q.types || q.types.includes(t));
-  $('#aiSugMenu').innerHTML = quick.map((q) => `<button type="button" data-q="${esc(q.text)}">${esc(q.label)}</button>`).join('');
-  $$('#aiSugMenu button').forEach((b) => (b.onclick = () => { $('#aiSugMenu').hidden = true; aiSend(b.dataset.q); }));
-  $('#aiSugBtn').textContent = local ? 'Comandos rápidos ▾' : 'Sugestões de ajustes ▾';
-  $('#aiInput').placeholder = local ? 'Ex.: "Conferir dados" não é uma decisão' : 'Peça um ajuste… (ex.: essa atividade não deveria ser uma decisão)';
-  $('#aiSend').disabled = !!aiState.busy;
-  // prévia: Comparar / Cancelar / Aplicar no rodapé
-  const pv = state.aiPreview;
-  $('#aiPvBar').hidden = !pv;
-  $('#aiPanel').classList.toggle('has-pv', !!pv);
-  if (pv) {
-    const ok = !pv.res.validation || pv.res.validation.ok;
-    $('#aiPvApply2').disabled = !ok;
-    $('#aiPvApply2').textContent = pv.restore ? `Restaurar ${pv.restore}` : (pv.res.adaptations || []).length ? 'Aplicar como adaptação' : 'Aplicar';
-    $('#aiPvCompare2').textContent = pv.showing ? 'Comparar: ver antes' : 'Comparar: ver depois';
-  }
-  $('#aiSelected').hidden = !aiState.selected;
-  if (aiState.selected) { $('#aiSelected').innerHTML = `Falando só de: <b>${esc(nodeLabel(aiState.selected))}</b> <button type="button" class="link" id="aiUnselect">×</button>`; $('#aiUnselect').onclick = () => aiSelect(''); }
+  const r = lastReport();
+  $('#aiAnalyze').textContent = aiState.busy ? 'Analisando…' : r ? '✨ Analisar novamente' : '✨ Analisar com Gemini';
+  $('#aiAnalyze').disabled = !!aiState.busy;
 }
-const nodeLabel = (id) => (new RegExp(`(?:^|\\s)${id}\\s*[\\[({/]+"?([^"\\])}/]+)`, 'm').exec(state.current.code) || [])[1] || id;
-
 function renderFeed() {
-  const local = aiState.mode === 'local', msgs = $('#aiMsgs');
-  const list = chatOf().filter((m) => m.kind !== 'error');   // erros antigos não se misturam com resultados novos
-  const latest = lastReport();
+  const it = state.current, a = aiData(it), r = lastReport(), msgs = $('#aiMsgs');
   let html = '';
-  if (!list.length && !local && !latest) {
-    html = `<div class="ai-intro"><b>Comece pela análise.</b> O Gemini confere o fluxograma com o PDF e com as regras do tipo, dá notas e aponta o que corrigir. Nada muda sem a sua autorização.
-      <button type="button" class="ai-big" id="aiIntroAnalyze">✨ Analisar com Gemini</button>
-      <small>Também dá para pedir ajustes diretamente no campo abaixo.</small></div>`;
-  } else if (!list.length && local) {
-    html = `<div class="ai-empty">Alterações simples, offline e <b>sem inteligência artificial</b>. Use o menu “Comandos rápidos” ou escreva comandos diretos:<br><code>renomeie "X" para "Y"</code> · <code>remova "X"</code><br><code>"X" não é uma decisão</code> · <code>conecte "X" a "Y"</code><br><code>adicione "Y" depois de "X"</code></div>`;
+  if (!r && !aiState.busy) {
+    html += `<div class="ai-intro"><b>Como funciona</b>
+      <ol><li>O Gemini lê o PDF e este fluxograma e dá uma <b>nota de 0 a 100</b>.</li>
+      <li>Ele explica <b>o que está bom</b> e <b>o que melhorar</b>.</li>
+      <li>Você ajusta no <b>Editor manual</b> e salva.</li>
+      <li>Clique em <b>Analisar novamente</b> para ver a nova nota.</li></ol>
+      <small>O Gemini não altera nada no fluxograma.</small></div>`;
   }
-  for (const m of list) {
-    if (m.kind === 'report') { const r = aiData().reports.find((x) => x.id === m.reportId); if (r) html += r === latest ? reportHtml(r) : reportMiniHtml(r); continue; }
-    html += aiMsgHtml(m);
+  if (r && !reportIsCurrent(r) && !aiState.busy) {
+    html += `<div class="ai-changed"><b>Você alterou o fluxograma desde a última análise.</b> Peça uma nova avaliação para ver se a nota melhorou.<button type="button" id="aiReanalyze">✨ Analisar novamente</button></div>`;
   }
-  if (state.aiPreview && (state.aiPreview.mode || 'gemini') === aiState.mode) html += previewHtml(state.aiPreview);
   if (aiState.busy) html += `<div class="ai-msg bot typing"><div class="ai-bubble">${esc(aiState.busy)}</div></div>`;
-  if (aiState.error && !local) html += errorHtml(aiState.error);
+  if (aiState.error) html += errorHtml(aiState.error);
+  if (r) html += reportHtml(r);
+  const old = a.reports.slice(0, -1).reverse();
+  if (old.length) {
+    html += `<button type="button" class="link rp-ign" id="aiOld">${aiState.showOld ? 'Ocultar' : 'Ver'} análises anteriores (${old.length})</button>`;
+    if (aiState.showOld) html += old.map((x) => `<div class="rp-old"><b>${x.scores.geral}</b> ${esc(x.classification)} <small>${new Date(x.at).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' })}</small></div>`).join('');
+  }
   msgs.innerHTML = html;
   bindFeed();
-  msgs.scrollTop = state.aiPreview || aiState.busy || aiState.error || aiState.scrollEnd ? msgs.scrollHeight : msgs.scrollTop;
-  aiState.scrollEnd = false;
-}
-function aiMsgHtml(m) {
-  const when = m.at ? new Date(m.at).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }) : '';
-  return `<div class="ai-msg ${m.role}${m.kind ? ' ' + m.kind : ''}"><div class="ai-bubble">${esc(m.text).replace(/\n/g, '<br>')}</div>${when ? `<small>${esc(when)}</small>` : ''}</div>`;
 }
 function errorHtml(e) {
   return `<div class="ai-error"><b>${esc(e.short || 'Não foi possível conectar ao Gemini.')}</b>
-    ${e.code === 'timeout' ? '<p class="ai-err-tip">Documentos grandes levam mais tempo. Tente de novo; se continuar, feche e abra o INICIAR.bat.</p>' : ''}
-    ${e.code === 'overloaded' ? '<p class="ai-err-tip">É uma sobrecarga temporária nos servidores do Google (comum no nível gratuito). O app já tentou de novo e com outros modelos Gemini. Aguarde alguns minutos e tente de novo.</p>' : ''}
+    ${e.code === 'timeout' ? '<p class="ai-err-tip">Documentos grandes levam mais tempo. Tente de novo.</p>' : ''}
+    ${e.code === 'overloaded' ? '<p class="ai-err-tip">É uma sobrecarga temporária nos servidores do Google. Aguarde alguns minutos e tente de novo.</p>' : ''}
     <div class="ai-err-act"><button type="button" id="aiRetry">Tentar novamente</button>${e.code === 'no_key' || e.code === 'bad_key' ? '<button type="button" id="aiErrKey">Configurar chave</button>' : ''}</div>
     ${e.detail ? `<details><summary>Ver detalhes</summary><p>${esc(e.detail)}</p></details>` : ''}</div>`;
-}
-function reportMiniHtml(r) {
-  return `<div class="ai-msg bot"><div class="ai-bubble mini">Análise anterior · ${esc(r.versionLabel || '')} · nota <b>${r.scores.geral}</b> · ${esc(r.classification)}</div></div>`;
 }
 function scoreBar(label, v) {
   const cls = v >= 85 ? 'ok' : v >= 70 ? 'good' : v >= 50 ? 'warn' : 'bad';
   return `<div class="sc-row"><span>${esc(label)}</span><div class="sc-bar"><i class="${cls}" style="width:${v}%"></i></div><b>${v}</b></div>`;
 }
-const SEV_TAG = { critico: 'Importante', melhoria: 'Melhoria', adaptacao: 'Confirmar' };
-const SEV_ICON = { critico: 'ti-alert-circle', melhoria: 'ti-bulb', adaptacao: 'ti-help-circle' };
-/** frase única do resultado: como está e o que falta */
 function reportSentence(r, pending) {
   const c = r.comparison, n = pending.length;
   const trend = c && c.before !== null ? (c.delta > 0 ? `Melhorou desde a última análise (era ${c.before}).` : c.delta < 0 ? `Piorou desde a última análise (era ${c.before}).` : 'Mesma nota da última análise.') : '';
-  const opt = n && !pending.some((p) => p.severity === 'critico') ? (n > 1 ? ' (nenhum importante)' : ' (não é importante)') : '';
-  const rest = n ? `${trend ? 'Faltam' : 'Há'} ${n} ${n > 1 ? 'ajustes' : 'ajuste'}${trend ? '' : ' para fazer'}${opt}.` : 'Nenhum ajuste pendente.';
+  const opt = n && !pending.some((p) => p.severity === 'critico') ? ' (nenhum importante)' : '';
+  const rest = n ? `${n} ${n > 1 ? 'pontos' : 'ponto'} para melhorar${opt}.` : 'Nada importante a melhorar.';
   return `${trend} ${rest}`.trim();
 }
 function reportHtml(r) {
-  const current = reportIsCurrent(r);
   const vis = r.problems.filter((p) => !p.ignored), ign = r.problems.filter((p) => p.ignored);
-  const main = vis.filter((p) => p.severity !== 'adaptacao');               // o botão principal não remove passos sem pedir
-  const crit = vis.filter((p) => p.severity === 'critico'), safe = vis.filter((p) => p.safe), selected = vis.filter((p) => aiState.sel.has(p.id));
   const cls = CLASS_CLS[r.classification] || '', c = r.comparison;
-  return `<div class="ai-report" data-report="${esc(r.id)}">
+  const strengths = r.strengths || [];
+  return `<div class="ai-report${reportIsCurrent(r) ? '' : ' stale'}">
     <div class="rp-top"><b class="rp-big ${cls}">${r.scores.geral}</b><div><span class="rp-class ${cls}">${esc(r.classification)}</span><p class="rp-line">${esc(reportSentence(r, vis))}</p></div></div>
-    ${r.recommendRedo ? `<div class="rp-redo"><b>Talvez seja melhor refazer.</b> ${esc(r.redoReason)} <button type="button" id="rpRedo">Refazer fluxograma</button></div>` : ''}
-    ${!current ? '<p class="rp-stale">Esta análise é de outra versão. Clique em Analisar para ver o estado atual.</p>' : ''}
-    ${vis.length ? `<div class="rp-list">${vis.map((p) => problemHtml(p, current)).join('')}</div>` : '<p class="muted">Nada a ajustar nesta análise.</p>'}
-    ${current && main.length ? `<button type="button" class="rp-main" data-batch="main">Corrigir ${main.length > 1 ? `os ${main.length}` : 'este'} e ver a prévia</button>` : ''}
-    ${current && !main.length && vis.length ? '<p class="muted rp-hint">Decida, em cada passo acima, se ele fica (Ignorar) ou sai (Corrigir).</p>' : ''}
-    ${current && vis.length > 1 ? `<div class="rp-alt">${aiState.choose ? (selected.length ? `<button type="button" class="link" data-batch="sel">Corrigir os ${selected.length} marcados</button>` : '<span class="muted">Marque os que quer corrigir</span>') + '<button type="button" class="link" id="rpChoose">Cancelar escolha</button>' : `<button type="button" class="link" id="rpChoose">Escolher quais corrigir</button>${crit.length && crit.length < vis.length ? `<button type="button" class="link" data-batch="crit">Só os importantes (${crit.length})</button>` : ''}${safe.length && safe.length < vis.length ? `<button type="button" class="link" data-batch="safe">Só os ajustes seguros (${safe.length})</button>` : ''}`}</div>` : ''}
-    ${ign.length ? `<button type="button" class="link rp-ign" id="rpIgn">${aiState.showIgnored ? 'Ocultar' : 'Mostrar'} ${ign.length} ignorado(s)</button>${aiState.showIgnored ? ign.map((p) => problemHtml(p, false)).join('') : ''}` : ''}
+    ${c && c.before !== null && (c.resolved.length || c.newProblems.length) ? `<div class="rp-cmp">${c.resolved.length ? `<div>✓ Resolvido: ${c.resolved.map(esc).join('; ')}</div>` : ''}${c.newProblems.length ? `<div>⚠ Novo: ${c.newProblems.map(esc).join('; ')}</div>` : ''}</div>` : ''}
+    ${strengths.length ? `<div class="rp-sec good"><h4><i class="ti ti-circle-check" aria-hidden="true"></i> O que está bom</h4><ul>${strengths.map((x) => `<li>${esc(x)}</li>`).join('')}</ul></div>` : ''}
+    <div class="rp-sec"><h4><i class="ti ti-pencil" aria-hidden="true"></i> O que melhorar</h4>
+      ${vis.length ? `<div class="rp-list">${vis.map(problemHtml).join('')}</div>` : '<p class="muted">Nada a melhorar apontado nesta análise.</p>'}
+      ${ign.length ? `<button type="button" class="link rp-ign" id="rpIgn">${aiState.showIgnored ? 'Ocultar' : 'Mostrar'} ${ign.length} ignorado(s)</button>${aiState.showIgnored ? ign.map(problemHtml).join('') : ''}` : ''}
+    </div>
     <details class="rp-full"><summary>Ver análise completa</summary>
       <p>${esc(r.summary)}</p>
       ${r.counts.critico && r.scores.geral === 79 ? '<p class="muted">Enquanto houver ponto importante pendente, a nota geral fica no máximo em 79.</p>' : ''}
       ${Object.keys(CAT_NAMES).map((k) => scoreBar(CAT_NAMES[k], r.scores[k])).join('')}
-      ${c && c.before !== null ? `<p class="muted">Comparado com a análise anterior: nota ${c.before} → ${c.after}; ${c.resolved.length} resolvido(s), ${c.remaining.length} restante(s), ${c.newProblems.length} novo(s); ${c.changes} alteração(ões).</p>${c.resolved.length ? `<p class="muted"><b>Resolvidos:</b> ${c.resolved.map(esc).join('; ')}</p>` : ''}${c.newProblems.length ? `<p class="muted"><b>Novos:</b> ${c.newProblems.map(esc).join('; ')}</p>` : ''}` : ''}
-      <p class="muted">${esc(r.versionLabel || '')} · ${new Date(r.at).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' })}${r.model ? ' · ' + esc(r.model) : ''}</p>
+      ${c && c.before !== null ? `<p class="muted">Comparado com a análise anterior: nota ${c.before} → ${c.after}; ${c.resolved.length} resolvido(s), ${c.remaining.length} ainda pendente(s), ${c.newProblems.length} novo(s).</p>` : ''}
+      <p class="muted">${new Date(r.at).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' })}${r.model ? ' · ' + esc(r.model) : ''}</p>
     </details>
   </div>`;
 }
-function problemHtml(p, fixable) {
-  const more = aiState.more.has(p.id), open = aiState.open.has(p.id), pdf = aiState.pdfOpen.has(p.id);
-  fixable = fixable && !p.ignored;
-  const change = (p.change || []).length ? `<div class="rp-change">${p.change.map((l) => `<div>${esc(l)}</div>`).join('')}</div>` : p.suggestion ? `<div class="rp-change sug">${esc(p.suggestion)}</div>` : '';
-  return `<div class="rp-prob ${SEV[p.severity].cls}${p.ignored ? ' ignored' : ''}" data-pid="${esc(p.id)}" data-el="${esc(p.element || '')}">
-    <div class="rp-p-head">${aiState.choose && fixable ? `<input type="checkbox" data-psel="${esc(p.id)}"${aiState.sel.has(p.id) ? ' checked' : ''} aria-label="Marcar para corrigir">` : `<i class="ti ${SEV_ICON[p.severity]}" aria-hidden="true"></i>`}<b>${esc(p.title)}</b><span class="rp-tag">${SEV_TAG[p.severity]}</span></div>
+function problemHtml(p) {
+  const open = aiState.open.has(p.id), sev = SEV[p.severity] || SEV.melhoria;
+  const how = (p.change || []).length && /^No Editor manual/.test(p.suggestion || '') ? p.suggestion : (p.suggestion || '');
+  return `<div class="rp-prob ${sev.cls}${p.ignored ? ' ignored' : ''}" data-pid="${esc(p.id)}" data-el="${esc(p.element || '')}">
+    <div class="rp-p-head"><i class="ti ${sev.icon}" aria-hidden="true"></i><b>${esc(p.title)}</b><span class="rp-tag">${sev.one}</span></div>
     <p class="rp-p-why">${esc(p.description)}</p>
-    ${change}
-    <div class="rp-p-act">${fixable ? `<button type="button" data-pfix="${esc(p.id)}" class="pri">Corrigir</button>` : ''}${p.ignored ? `<button type="button" data-punign="${esc(p.id)}">Considerar de novo</button>` : ''}<button type="button" class="link" data-pmore="${esc(p.id)}">${more ? 'Menos opções ▴' : 'Mais opções ▾'}</button></div>
-    ${more ? `<div class="rp-p-opts">${p.ignored ? '' : `<button type="button" data-pign="${esc(p.id)}">Ignorar</button>`}<button type="button" data-pexp="${esc(p.id)}">${open ? 'Fechar explicação' : 'Explicar'}</button>${p.element ? `<button type="button" data-ploc="${esc(p.id)}">Localizar no fluxo</button>` : ''}<button type="button" data-ppdf="${esc(p.id)}">Localizar no PDF</button></div>` : ''}
-    ${more && open ? `<div class="rp-p-more"><p><b>Por quê:</b> ${esc(p.reason || '—')}</p><p><b>Sugestão:</b> ${esc(p.suggestion || '—')}</p><p class="muted">${SEV_TAG[p.severity]} · ${esc(CAT_NAMES[p.category] || p.category)} · ${esc(p.source || '')}</p></div>` : ''}
-    ${more && pdf ? `<div class="rp-p-pdf">${p.pdfExcerpt ? `<b>No PDF:</b> “${esc(p.pdfExcerpt)}”` : 'Sem trecho correspondente no documento.'}</div>` : ''}
-  </div>`;
-}
-function previewHtml(p) {
-  const r = p.res, d = r.diff || { added: [], removed: [], changed: [], edgesAdded: [], edgesRemoved: [] };
-  const li = (arr, cls, f) => arr.map((x) => `<li class="${cls}">${f(x)}</li>`).join('');
-  const v = r.validation || { ok: true, problems: [] };
-  const adapt = r.adaptations || [];
-  const q = r.adaptationQuestion || 'Essa alteração não aparece no documento original. Deseja aplicá-la como adaptação manual?';
-  const impacts = [r.effectiveMode === 'lógica' ? 'Altera a lógica do processo (atividades, decisões ou conexões).' : r.effectiveMode === 'texto' ? 'Muda só textos; a lógica continua igual.' : r.effectiveMode === 'visual' ? 'Muda só o visual; atividades e conexões continuam iguais.' : '', ...(r.warnings || []).filter((w) => w !== q && !/^Essa alteração (não aparece|não foi encontrada|remove conteúdo)/.test(w))].filter(Boolean);
-  return `<div class="ai-preview${v.ok ? '' : ' invalid'}">
-    <div class="ai-pv-head"><b>${p.restore ? 'Comparação de versões' : p.fixed?.length ? `Prévia da correção (${p.fixed.length} problema${p.fixed.length > 1 ? 's' : ''})` : 'Prévia da alteração'}</b><span class="ai-pv-mode">${p.showing ? 'mostrando: proposto' : 'mostrando: atual'}</span></div>
-    <p>${esc(r.message || '').replace(/\n/g, '<br>')}</p>
-    <ul class="ai-diff">${li(d.added, 'add', (x) => `+ ${esc(x.label)}${x.type === 'decision' ? ' (decisão)' : ''}`)}${li(d.removed, 'del', (x) => `− ${esc(x.label)}`)}${li(d.changed, 'mod', (x) => `~ ${esc(x.changes.join('; '))}`)}${li(d.edgesAdded, 'add', (x) => `+ conexão ${esc(x)}`)}${li(d.edgesRemoved, 'del', (x) => `− conexão ${esc(x)}`)}</ul>
-    ${impacts.length ? `<div class="ai-impact"><b>Possíveis impactos:</b><ul>${impacts.map((w) => `<li>${esc(w)}</li>`).join('')}</ul></div>` : ''}
-    ${adapt.length ? `<div class="ai-adapt"><b>Adaptação manual</b> (${/remove conteúdo/.test(q) ? 'diferente do documento original' : 'não aparece no documento original'}):<ul>${adapt.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>${esc(q)}</div>` : ''}
-    ${v.ok ? '' : `<div class="ai-invalid"><b>Proposta inválida — não pode ser aplicada:</b><ul>${v.problems.map((x) => `<li>${esc(x.label)}${x.detail ? ': ' + esc(x.detail) : ''}</li>`).join('')}</ul>Peça de outro jeito ou escolha outra correção.</div>`}
+    ${how ? `<div class="rp-change"><b>Como melhorar:</b> ${esc(how)}</div>` : ''}
+    <div class="rp-p-act">${p.element ? `<button type="button" class="link" data-ploc="${esc(p.id)}">Localizar no fluxo</button>` : ''}<button type="button" class="link" data-pexp="${esc(p.id)}">${open ? 'Menos detalhes' : 'Por quê? / Ver no PDF'}</button>${p.ignored ? `<button type="button" class="link" data-punign="${esc(p.id)}">Considerar de novo</button>` : `<button type="button" class="link" data-pign="${esc(p.id)}">Ignorar</button>`}</div>
+    ${open ? `<div class="rp-p-more"><p><b>Por quê:</b> ${esc(p.reason || '—')}</p><p>${p.pdfExcerpt ? `<b>No PDF:</b> “${esc(p.pdfExcerpt)}”` : '<span class="muted">Sem trecho correspondente no documento.</span>'}</p></div>` : ''}
   </div>`;
 }
 function bindFeed() {
   const on = (sel, fn) => $$(sel).forEach((b) => (b.onclick = () => fn(b)));
-  on('#aiIntroAnalyze', () => aiAnalyze());
-  on('#aiRetry', () => { const e = aiState.error; aiState.error = null; e?.retry ? e.retry() : renderAssistant(); });
+  on('#aiReanalyze', () => aiAnalyze());
+  on('#aiRetry', () => { aiState.error = null; aiAnalyze(); });
   on('#aiErrKey', () => { aiState.error = null; aiState.overlay = 'key'; renderAssistant(); });
-  on('#rpRedo', () => aiRegenerate());
   on('#rpIgn', () => { aiState.showIgnored = !aiState.showIgnored; renderAssistant(); });
+  on('#aiOld', () => { aiState.showOld = !aiState.showOld; renderAssistant(); });
   const r = lastReport(), P = (id) => r?.problems.find((p) => p.id === id);
-  on('[data-psel]', (b) => { b.checked ? aiState.sel.add(b.dataset.psel) : aiState.sel.delete(b.dataset.psel); renderAssistant(); });
-  on('[data-pfix]', (b) => aiFix([P(b.dataset.pfix)]));
-  on('[data-pign]', (b) => { P(b.dataset.pign).ignored = true; aiState.sel.delete(b.dataset.pign); persistAI(); renderAssistant(); });
+  on('[data-pign]', (b) => { P(b.dataset.pign).ignored = true; persistAI(); renderAssistant(); });
   on('[data-punign]', (b) => { P(b.dataset.punign).ignored = false; persistAI(); renderAssistant(); });
-  on('[data-pmore]', (b) => { const id = b.dataset.pmore; aiState.more.has(id) ? aiState.more.delete(id) : aiState.more.add(id); const p = P(id); if (p?.element) aiHighlight(p.element); renderAssistant(); });
-  on('#rpChoose', () => { aiState.choose = !aiState.choose; if (!aiState.choose) aiState.sel.clear(); renderAssistant(); });
-  // destacar no desenho o elemento do problema (passar o mouse ou tocar no cartão)
-  $$('.rp-prob[data-el]').forEach((el) => { if (!el.dataset.el) return; el.onmouseenter = () => aiHighlight(el.dataset.el); el.onmouseleave = () => aiHighlight(''); });
   on('[data-pexp]', (b) => { aiState.open.has(b.dataset.pexp) ? aiState.open.delete(b.dataset.pexp) : aiState.open.add(b.dataset.pexp); renderAssistant(); });
-  on('[data-ppdf]', (b) => { aiState.pdfOpen.has(b.dataset.ppdf) ? aiState.pdfOpen.delete(b.dataset.ppdf) : aiState.pdfOpen.add(b.dataset.ppdf); renderAssistant(); });
-  on('[data-ploc]', (b) => { const p = P(b.dataset.ploc); aiSelect(p.element); $('#canvas')?.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); showCanvasOnPhone(); });
-  on('[data-batch]', (b) => {
-    const vis = r.problems.filter((p) => !p.ignored);
-    const k = b.dataset.batch;
-    const ps = k === 'main' ? vis.filter((p) => p.severity !== 'adaptacao') : k === 'crit' ? vis.filter((p) => p.severity === 'critico') : k === 'safe' ? vis.filter((p) => p.safe) : vis.filter((p) => aiState.sel.has(p.id));
-    aiState.choose = false;
-    aiFix(ps);
-  });
+  on('[data-ploc]', (b) => { aiHighlight(P(b.dataset.ploc).element); $('#canvas')?.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); showCanvasOnPhone(); });
+  $$('.rp-prob[data-el]').forEach((el) => { if (!el.dataset.el) return; el.onmouseenter = () => aiHighlight(el.dataset.el); el.onmouseleave = () => aiHighlight(''); });
 }
-function aiSay(role, text, extra = {}, mode = aiState.mode) {
-  const list = chatOf(mode);
-  list.push({ role, text, at: Date.now(), ...extra });
-  if (list.length > 200) list.splice(0, list.length - 200);
-  aiState.scrollEnd = true;
-  persistAI();
-}
-/** só destaca o elemento no desenho (não muda o alvo da conversa) */
+/** destaca no desenho a etapa de um ponto da análise */
 function aiHighlight(id) {
   $$('#diagram [data-ai-hl]').forEach((el) => el.removeAttribute('data-ai-hl'));
   if (id) $$(`#diagram g.vn[data-id="${CSS.escape(id)}"], #diagram g.node[id^="flowchart-${CSS.escape(id)}-"]`).forEach((el) => el.setAttribute('data-ai-hl', '1'));
 }
-function aiSelect(id) {
-  aiState.selected = id || '';
-  $$('#diagram [data-ai-sel]').forEach((el) => el.removeAttribute('data-ai-sel'));
-  if (id) $$(`#diagram g.vn[data-id="${CSS.escape(id)}"], #diagram g.node[id^="flowchart-${CSS.escape(id)}-"]`).forEach((el) => el.setAttribute('data-ai-sel', '1'));
-  if (!$('#aiPanel').hidden) renderAssistant();
-}
-const aiBusyMsg = (msg) => { aiState.busy = msg; renderAssistant(); };
-function geminiError(res, retry) {
-  aiState.error = { code: res.error, short: res.short || 'Não foi possível conectar ao Gemini.', detail: res.detail || res.message, retry };
-  if (res.error === 'no_key' || res.error === 'bad_key') refreshGemini();
-}
-const geminiBase = (it) => ({ code: it.code, type: itemType(it), text: it.sourceText || '', title: it.title, versionLabel: currentVersion(it), versions: it.versions.map((v) => ({ label: v.label, at: v.at, change: v.change, adaptations: v.adaptations || [] })) });
-/** relatório resumido que vai junto nos pedidos (o Gemini sabe o que foi apontado) */
-const reportForContext = (r) => (r && reportIsCurrent(r) ? { scores: r.scores, classification: r.classification, problems: r.problems.map(({ id, severity, title, element, suggestion, operations, ignored }) => ({ id, severity, title, element, suggestion, operations, ignored })) } : null);
 
 // ---------------------------------------------------------------- Analisar
-async function aiAnalyze({ previous = null, changes = 0, auto = false } = {}) {
+async function aiAnalyze() {
   const it = state.current; if (!it || aiState.busy) return;
-  if (state.aiPreview && !auto) await aiCancel(true);
-  aiState.error = null; aiState.overlay = ''; aiState.mode = 'gemini';
-  if (!auto) aiSay('user', 'Analisar o fluxograma.', {}, 'gemini');
-  aiBusyMsg(auto ? 'Analisando novamente o resultado corrigido… (pode levar 1 ou 2 minutos)' : 'O Gemini está analisando o fluxograma… (pode levar 1 ou 2 minutos)');
-  const prev = previous || (reportIsCurrent(lastReport()) ? null : null);
+  if (aiState.gem && !aiState.gem.configured) { aiState.overlay = 'key'; return renderAssistant(); }
+  aiState.error = null; aiState.overlay = '';
+  const prev = lastReport();
+  aiState.busy = prev ? 'O Gemini está analisando o fluxograma de novo… (pode levar 1 ou 2 minutos)' : 'O Gemini está analisando o fluxograma… (pode levar 1 ou 2 minutos)';
+  renderAssistant();
   try {
-    const ignoredKeys = aiData(it).reports.flatMap((r) => r.problems.filter((p) => p.ignored).map((p) => p.key));
-    const r = await api('/api/gemini/analyze', { ...geminiBase(it), previous: prev ? { scores: prev.scores, classification: prev.classification, problems: prev.problems.map(({ key, title, element, elementLabel, severity, ignored }) => ({ key, title, element, elementLabel, severity, ignored })) } : null, changes, ignoredKeys: [...new Set(ignoredKeys)] });
+    const ignoredKeys = aiData(it).reports.flatMap((x) => x.problems.filter((p) => p.ignored).map((p) => p.key));
+    const body = { code: it.code, type: itemType(it), text: it.sourceText || '', title: it.title, versionLabel: '', changes: 0, ignoredKeys: [...new Set(ignoredKeys)],
+      previous: prev ? { scores: prev.scores, classification: prev.classification, problems: prev.problems.map(({ key, title, element, elementLabel, severity, ignored }) => ({ key, title, element, elementLabel, severity, ignored })) } : null };
+    const r = await api('/api/gemini/analyze', body);
     console.info(`[Gemini análise] tipo=${r.type} · ${r.error ? 'erro ' + r.error : `nota ${r.scores.geral} · ${r.classification}`}`, r);
-    if (r.error) { geminiError(r, () => aiAnalyze({ previous, changes, auto })); return; }
-    r.codeHash = hashCode(it.code); r.versionLabel = currentVersion(it);
+    if (r.error) { aiState.error = { code: r.error, short: r.short, detail: r.detail || r.message }; if (r.error === 'no_key' || r.error === 'bad_key') refreshGemini(); return; }
+    r.codeHash = hashCode(it.code);
     const a = aiData(it);
     a.reports.push(r); if (a.reports.length > 12) a.reports.splice(0, a.reports.length - 12);
-    aiState.sel.clear(); aiState.open.clear(); aiState.pdfOpen.clear(); aiState.more.clear(); aiState.choose = false;
-    const v = versionOf(it); if (v) v.score = r.scores.geral;
-    aiSay('bot', '', { kind: 'report', reportId: r.id }, 'gemini');
-  } catch (e) { geminiError({ error: 'unavailable', short: 'Não foi possível conectar ao Gemini.', detail: e.message }, () => aiAnalyze({ previous, changes, auto })); }
-  finally { aiState.busy = ''; renderAssistant(); }
+    aiState.open.clear();
+    persistAI();
+  } catch (e) { aiState.error = { code: 'unavailable', short: 'Não foi possível conectar ao Gemini.', detail: e.message }; }
+  finally { aiState.busy = ''; renderAssistant(); $('#aiMsgs').scrollTop = 0; }
 }
 
-// ---------------------------------------------------------------- Corrigir (problemas escolhidos)
-async function aiFix(problems) {
-  const it = state.current;
-  problems = (problems || []).filter(Boolean);
-  if (!problems.length || aiState.busy) return;
-  if (state.aiPreview) await aiCancel(true);
-  aiState.error = null;
-  aiSay('user', problems.length === 1 ? `Corrigir: ${problems[0].title}${problems[0].elementLabel ? ` (${problems[0].elementLabel})` : ''}` : `Corrigir ${problems.length} problemas.`, {}, 'gemini');
-  aiBusyMsg('Preparando a correção e validando…');
-  try {
-    const res = await api('/api/gemini/fix', { ...geminiBase(it), problems, history: chatOf('gemini').filter((m) => m.kind !== 'report').slice(-12).map((m) => ({ role: m.role, text: m.text.slice(0, 800) })) });
-    if (res.error) { geminiError(res, () => aiFix(problems)); return; }
-    showProposal(res, problems.length === 1 ? problems[0].title : `Correção de ${problems.length} problemas`, problems);
-  } catch (e) { geminiError({ error: 'unavailable', detail: e.message }, () => aiFix(problems)); }
-  finally { aiState.busy = ''; renderAssistant(); }
-}
-async function showProposal(res, request, problems = []) {
-  const mode = aiState.mode;
-  if (res.action) { aiSay('bot', res.message, {}, mode); return aiClientAction(res.action, mode); }
-  if (res.incompatibleRequest) return aiSay('bot', res.message, { kind: 'incompatible' }, mode);
-  if (!res.previewCode || res.empty) return aiSay('bot', res.message + ((res.warnings || []).length ? '\n' + res.warnings.map((w) => '⚠️ ' + w).join('\n') : ''), {}, mode);
-  aiSay('bot', res.message, { kind: 'proposal' }, mode);
-  const d = res.diff || {};
-  state.aiPreview = { mode, code: res.previewCode, res, request, showing: true, fixed: problems.map((p) => p.title), marked: [...(d.added || []), ...(d.changed || [])].map((x) => x.id) };
-  resetPreviewBar();
-  await renderDiagram(true);
-  showCanvasOnPhone();
-}
-
-// ---------------------------------------------------------------- Pedir ajuste (chat livre) / comandos locais
-async function aiSend(text) {
-  const it = state.current;
-  const mode = aiState.mode;
-  const request = String(text ?? $('#aiInput').value).trim();
-  if (!request || aiState.busy || !it) return;
-  if (mode === 'gemini' && aiState.gem && !aiState.gem.configured) { renderAssistant(); return toast('Gemini ainda não configurado.'); }
-  if (state.aiPreview) await aiCancel(true);
-  aiState.error = null; aiState.overlay = '';
-  $('#aiInput').value = '';
-  const a = aiData(it);
-  const history = (mode === 'gemini' ? a.chat : a.localChat).filter((m) => m.kind !== 'report' && m.kind !== 'error').slice(-20).map((m) => ({ role: m.role, text: m.text.slice(0, 1500) }));
-  aiSay('user', request + (aiState.selected ? `  (sobre: ${nodeLabel(aiState.selected)})` : ''), {}, mode);
-  aiBusyMsg(mode === 'gemini' ? 'O Gemini está analisando o pedido…' : 'Aplicando o comando local…');
-  try {
-    const res = mode === 'gemini'
-      ? await api('/api/gemini/edit-flow', { ...geminiBase(it), request, selected: aiState.selected, history, adaptations: it.adaptations || [], report: reportForContext(lastReport()) })
-      : await api('/api/assistant', { code: it.code, type: itemType(it), request, mode: 'auto', text: it.sourceText || '', selected: aiState.selected, history, useAI: false });
-    console.info(`[${mode === 'gemini' ? 'Gemini' : 'Comandos locais'}] tipo=${res.type} · operações=${(res.applied || []).length}${res.error ? ' · erro ' + res.error : ''}`, res);
-    if (res.error) { geminiError(res, () => aiSend(request)); return; }
-    await showProposal(res, request);
-  } catch (e) {
-    if (mode === 'gemini') geminiError({ error: 'unavailable', detail: e.message }, () => aiSend(request));
-    else aiSay('bot', '⚠️ ' + e.message, {}, mode);
-  } finally { aiState.busy = ''; renderAssistant(); }
-}
-async function aiClientAction(action, mode = 'gemini') {
-  if (action === 'undo') return aiUndo();
-  if (action === 'redo') return aiRedo();
-  if (action === 'restore') return aiRestore();
-  if (action === 'clear') return aiClear();
-  if (action === 'regenerate') return mode === 'local' ? aiRegenerateLocal() : aiRegenerate();
-}
-
-// ---------------------------------------------------------------- Refazer (secundário)
-async function aiRegenerate() {
-  const it = state.current;
-  if (!it.sourceText) { aiSay('bot', 'O texto do documento não está guardado neste item: envie o PDF de novo para refazer.', {}, 'gemini'); return renderAssistant(); }
-  if (!confirm(REDO_CONFIRM)) return renderAssistant();
-  if (state.aiPreview) await aiCancel(true);
-  aiState.error = null; aiState.mode = 'gemini';
-  aiBusyMsg('O Gemini está refazendo o fluxograma a partir do documento…');
-  try {
-    const fresh = await api('/api/generate', { text: it.sourceText, title: it.title, type: itemType(it), provider: 'gemini', strictProvider: true, nonce: uid(), force: true });
-    if (fresh.type !== itemType(it)) throw new Error('o resultado veio com outro tipo de fluxograma');
-    const { diff } = await api('/api/flow/diff', { from: it.code, to: fresh.code });
-    const errs = (fresh.issues || []).filter((x) => x.level === 'erro').map((x) => x.message);
-    aiSay('bot', 'Fluxograma refeito a partir do documento. Confira a prévia e aplique se estiver melhor.', { kind: 'proposal' }, 'gemini');
-    state.aiPreview = { mode: 'gemini', code: fresh.code, request: 'Refazer fluxograma', showing: true, marked: [], regenerated: fresh,
-      res: { message: `Nova versão gerada pelo Gemini (${fresh.model || 'Gemini'}).`, diff, effectiveMode: 'lógica', validation: { ok: !errs.length, problems: errs.map((m) => ({ label: m })) }, adaptations: [], warnings: fresh.warning ? [fresh.warning] : [], provider: 'gemini', model: fresh.model || '' } };
-    resetPreviewBar();
-    await renderDiagram(true);
-  } catch (e) { geminiError({ error: 'unavailable', short: 'Não foi possível refazer com o Gemini.', detail: e.message }, () => aiRegenerate()); }
-  finally { aiState.busy = ''; renderAssistant(); }
-}
-async function aiRegenerateLocal() {
-  const it = state.current;
-  if (!confirm(REDO_CONFIRM)) return renderAssistant();
-  const keep = { versions: aiData(it) && it.versions, originalCode: it.originalCode, assistant: it.assistant, adaptations: it.adaptations };
-  closeAssistant();
-  await reanalyze(it);
-  Object.assign(it, keep);
-  if (!it.versions.some((v) => v.code === it.code)) it.versions.push({ n: it.versions.length + 1, label: `Versão ${it.versions.length + 1}`, code: it.code, at: Date.now(), type: itemType(it), provider: it.provider, model: it.model || '', change: 'Fluxograma gerado novamente a partir do documento', adaptations: [] });
-  persistAI();
-}
-
-// ---------------------------------------------------------------- prévia: comparar / cancelar / aplicar
-function resetPreviewBar(label = 'Proposto (ainda não aplicado)') {
-  $('#aiPreviewBar').hidden = false;
-  $('#aiPreviewBar').querySelector('b').textContent = label;
-  $('#aiPvToggle').textContent = 'Ver atual';
-}
-async function aiCompare() {
-  const p = state.aiPreview; if (!p) return;
-  p.showing = !p.showing;
-  $('#aiPreviewBar').querySelector('b').textContent = p.showing ? (p.restore ? `Comparando: ${p.restore}` : 'Proposto (ainda não aplicado)') : `Atual: ${currentVersion()}`;
-  $('#aiPvToggle').textContent = p.showing ? 'Ver atual' : 'Ver proposto';
-  await renderDiagram(false);
-  renderAssistant();
-}
-async function aiCancel(silent, note) {
-  const p = state.aiPreview; if (!p) return;
-  state.aiPreview = null;
-  $('#aiPreviewBar').hidden = true;
-  if (!silent || note) aiSay('bot', note || (p.restore ? 'Comparação fechada: nada foi alterado.' : 'Proposta cancelada: nada foi alterado.'), { kind: 'note' }, p.mode || 'gemini');
-  if (!silent) renderAssistant();
-  await renderDiagram(false);
-}
-async function aiApply() {
-  const p = state.aiPreview, it = state.current; if (!p || !it) return;
-  if (p.res.validation && !p.res.validation.ok) return toast('Esta proposta não passou na validação e não pode ser aplicada.');
-  if (manualVisual() && !confirm('Este fluxograma tem um desenho feito à mão no editor visual. Aplicar a alteração volta ao layout automático (o desenho manual é descartado). Continuar?')) return;
-  if (p.restore) { state.aiPreview = null; $('#aiPreviewBar').hidden = true; return aiRestoreVersion(p.versionIndex, true); }
-  const a = aiData(it);
-  const before = reportIsCurrent(lastReport()) ? lastReport() : null;
-  a.undo.push(it.code); if (a.undo.length > 50) a.undo.shift();
-  a.redo = [];
-  const adapt = p.res.adaptations || [];
-  const n = it.versions.length + 1, label = `Versão ${n}`;
-  it.code = p.code;
-  delete it.visual;
-  it.versions.push({ n, label, code: p.code, at: Date.now(), type: itemType(it), provider: p.res.provider || (p.mode === 'local' ? 'local' : 'gemini'), model: p.res.model || '', mode: p.res.effectiveMode, change: p.request, fixedProblems: p.fixed || [], adaptations: adapt });
-  if (adapt.length) {
-    it.adaptations = [...(it.adaptations || []), ...adapt.map((x) => ({ version: label, text: x, at: Date.now() }))];
-    it.issues = [...(it.issues || []), ...adapt.map((x) => ({ level: 'interpretação', message: `Adaptação manual (${label}): ${x}` }))];
-  }
-  if (p.regenerated) Object.assign(it, { issues: p.regenerated.issues, functional: p.regenerated.functional, structure: p.regenerated.structure });
-  else if (p.res.criteria && it.functional) it.functional.prerender = p.res.criteria;
-  const d = p.res.diff || {};
-  const changes = (d.added?.length || 0) + (d.removed?.length || 0) + (d.changed?.length || 0) + (d.edgesAdded?.length || 0) + (d.edgesRemoved?.length || 0);
-  state.aiPreview = null;
-  $('#aiPreviewBar').hidden = true;
-  if (aiState.selected && !new RegExp(`(^|\\s)${aiState.selected}[\\[({/]`, 'm').test(it.code)) aiState.selected = '';
-  state.view = computeView(it.code);
-  aiSay('bot', `✓ Aplicado como ${label}${p.fixed?.length ? ` (${p.fixed.length} problema(s) corrigido(s))` : ''}.${adapt.length ? ' Registrado como adaptação manual.' : ''}`, { kind: 'applied' }, p.mode || 'gemini');
-  persistAI();
-  renderHeader();
-  await renderDiagram(true);
-  if (state.tab === 'code') fillEditor();
-  renderAssistant();
-  // nova análise automática para confirmar que a correção melhorou o resultado
-  if ((p.mode || 'gemini') === 'gemini' && aiState.gem?.configured) await aiAnalyze({ previous: before, changes, auto: true });
-}
-async function aiSetCode(code, note) {
-  const it = state.current;
-  it.code = code; delete it.visual;
-  state.view = computeView(code);
-  aiSay('bot', note, { kind: 'applied' }, aiState.mode === 'local' ? 'local' : 'gemini');
-  persistAI();
-  renderHeader();
-  await renderDiagram(true);
-  if (state.tab === 'code') fillEditor();
-  renderAssistant();
-}
-async function aiUndo() {
-  const it = state.current, a = aiData(it);
-  if (state.aiPreview) await aiCancel(true);
-  if (!a.undo.length) return toast('Não há alteração aplicada para desfazer.');
-  a.redo.push(it.code);
-  await aiSetCode(a.undo.pop(), '↶ Última alteração desfeita.');
-}
-async function aiRedo() {
-  const it = state.current, a = aiData(it);
-  if (state.aiPreview) await aiCancel(true);
-  if (!a.redo.length) return toast('Não há alteração desfeita para refazer.');
-  a.undo.push(it.code);
-  await aiSetCode(a.redo.pop(), '↷ Alteração refeita.');
-}
-async function aiRestore() {
-  const it = state.current;
-  if (state.aiPreview) await aiCancel(true);
-  if (it.code === it.originalCode) return toast('O fluxograma já está na versão original.');
-  if (!confirm('Restaurar a versão original gerada a partir do documento? As versões editadas continuam na lista.')) return;
-  await aiRestoreVersion(0, true);
-}
-/** restaura qualquer versão (a conversa continua a partir dela; nenhuma versão é apagada) */
-async function aiRestoreVersion(i, confirmed) {
-  const it = state.current, a = aiData(it), v = it.versions[i];
-  if (!v) return;
-  if (v.code === it.code) return toast('Esta já é a versão atual.');
-  if (!confirmed && !confirm(`Restaurar "${v.label}"? A versão atual continua na lista.`)) return;
-  if (state.aiPreview) await aiCancel(true);
-  a.undo.push(it.code); a.redo = [];
-  aiState.overlay = '';
-  await aiSetCode(v.code, `⟲ ${v.label} restaurada. A conversa continua a partir dela.`);
-}
-function aiClear() {
-  const list = chatOf();
-  if (list.length && !confirm('Limpar a conversa? As versões e alterações aplicadas continuam salvas.')) return;
-  list.length = 0; if (aiState.mode === 'gemini') aiData().reports = [];
-  aiState.error = null; persistAI(); renderAssistant();
-}
-
-// ---------------------------------------------------------------- versões e informações
-async function aiCompareVersion(i) {
-  const it = state.current, v = it.versions[i];
-  if (!v || v.code === it.code) return;
-  if (state.aiPreview) await aiCancel(true);
-  let diff;
-  try { ({ diff } = await api('/api/flow/diff', { from: it.code, to: v.code })); } catch { diff = undefined; }
-  aiState.overlay = '';
-  state.aiPreview = { mode: aiState.mode, code: v.code, restore: v.label, versionIndex: i, request: `Restaurar ${v.label}`, showing: true, marked: [...(diff?.added || []), ...(diff?.changed || [])].map((x) => x.id),
-    res: { message: `${v.label} · ${new Date(v.at).toLocaleString('pt-BR')} · ${v.change || ''}${v.score != null ? ` · nota ${v.score}` : ''}\nComparando com ${currentVersion(it)} (atual).`, diff, validation: { ok: true, problems: [] }, adaptations: [], warnings: v.adaptations?.length ? ['Esta versão contém adaptação manual: ' + v.adaptations.join('; ')] : [], provider: v.provider } };
-  resetPreviewBar(`Comparando: ${v.label}`);
-  await renderDiagram(true);
-  renderAssistant();
-}
-function renderVersions() {
-  const it = state.current, a = aiData(it), box = $('#aiVersionList');
-  const acts = [a.undo.length && '<button type="button" id="vUndo">↶ Desfazer</button>', a.redo.length && '<button type="button" id="vRedo">↷ Refazer</button>', it.code !== it.originalCode && '<button type="button" id="vOrig">⟲ Restaurar original</button>'].filter(Boolean).join('');
-  box.innerHTML = `<div class="ov-head"><b>Versões</b><button type="button" class="link" id="ovClose">Fechar</button></div>
-    ${acts ? `<div class="ov-acts">${acts}</div>` : ''}
-    <p class="muted">A Original nunca é sobrescrita. Compare, restaure qualquer versão e continue a conversa a partir dela.</p>` +
-    it.versions.map((v, i) => ({ v, i })).reverse().map(({ v, i }) => `<div class="ai-vrow${v.code === it.code ? ' current' : ''}">
-      <div class="ai-vmain"><b>${esc(v.label)}</b>${v.code === it.code ? ' <span class="ai-vcur">atual</span>' : ''}${v.adaptations?.length ? ' <span class="ai-vadapt">adaptação manual</span>' : ''}${v.score != null ? ` <span class="ai-vscore">nota ${v.score}</span>` : ''}
-        <small>${new Date(v.at).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' })}${v.model ? ' · ' + esc(v.model) : ''}</small>
-        <small class="ai-vchange">${esc(v.change || '')}</small>
-        ${v.fixedProblems?.length ? `<small class="ai-vfix">Corrigiu: ${esc(v.fixedProblems.join('; '))}</small>` : ''}</div>
-      <div class="ai-vact">${v.code === it.code ? '' : `<button type="button" data-vcmp="${i}">Comparar</button><button type="button" data-vres="${i}">Restaurar</button>`}<button type="button" data-vren="${i}" title="Renomear">✎</button></div>
-    </div>`).join('');
-  $('#ovClose').onclick = () => { aiState.overlay = ''; renderAssistant(); };
-  if ($('#vUndo')) $('#vUndo').onclick = aiUndo;
-  if ($('#vRedo')) $('#vRedo').onclick = aiRedo;
-  if ($('#vOrig')) $('#vOrig').onclick = aiRestore;
-  $$('#aiVersionList [data-vcmp]').forEach((b) => (b.onclick = () => aiCompareVersion(+b.dataset.vcmp)));
-  $$('#aiVersionList [data-vres]').forEach((b) => (b.onclick = () => aiRestoreVersion(+b.dataset.vres)));
-  $$('#aiVersionList [data-vren]').forEach((b) => (b.onclick = () => {
-    const v = it.versions[+b.dataset.vren];
-    const name = prompt('Novo nome da versão:', v.label);
-    if (name && name.trim()) { v.label = name.trim().slice(0, 60); persistAI(); renderAssistant(); }
-  }));
-}
+// ---------------------------------------------------------------- informações e chave
 function renderInfo() {
   const g = aiState.gem || {};
   $('#aiInfo').innerHTML = `<div class="ov-head"><b>Informações</b><button type="button" class="link" id="ovClose2">Fechar</button></div>
     <dl class="ai-dl"><dt>Gemini</dt><dd>${g.configured ? `${g.ok === false ? '⚠️ ' : ''}${esc(g.message || 'configurado')}` : 'não configurado'}</dd>
       <dt>Modelo</dt><dd>${esc(g.model || '—')}</dd><dt>Chave</dt><dd>${g.configured ? `${esc(g.key || '')} (guardada só no servidor local)` : '—'}</dd>
-      <dt>Envio de dados</dt><dd>A cada análise ou pedido, o <b>texto do PDF</b> e a estrutura do fluxograma são enviados ao Gemini (Google).</dd>
-      <dt>Sem IA</dt><dd>“⚡ Comandos rápidos locais” fazem alterações simples offline; o “Editor manual” edita direto no desenho.</dd></dl>
-    <div class="ov-acts"><button type="button" id="infCheck">Testar conexão</button><button type="button" id="infKey">${g.configured ? 'Trocar chave' : 'Configurar chave'}</button><button type="button" id="infLocal">Abrir comandos locais</button><button type="button" id="infClear">Limpar conversa</button></div>`;
+      <dt>Envio de dados</dt><dd>A cada análise, o <b>texto do PDF</b> e a estrutura do fluxograma são enviados ao Gemini (Google).</dd>
+      <dt>Alterações</dt><dd>O Gemini só avalia. As mudanças são feitas por você no <b>Editor manual</b>.</dd></dl>
+    <div class="ov-acts"><button type="button" id="infCheck">Testar conexão</button><button type="button" id="infKey">${g.configured ? 'Trocar chave' : 'Configurar chave'}</button>${aiData().reports.length ? '<button type="button" id="infClear">Apagar análises</button>' : ''}</div>`;
   $('#ovClose2').onclick = () => { aiState.overlay = ''; renderAssistant(); };
   $('#infCheck').onclick = async () => { const st = await refreshGemini(true); toast((st.ok ? '✓ ' : '⚠️ ') + st.message, 5000); };
   $('#infKey').onclick = () => { aiState.overlay = 'key'; renderAssistant(); };
-  $('#infLocal').onclick = () => { aiState.overlay = ''; aiState.mode = 'local'; renderAssistant(); };
-  $('#infClear').onclick = () => { aiState.overlay = ''; aiClear(); };
+  if ($('#infClear')) $('#infClear').onclick = () => { if (!confirm('Apagar as análises deste fluxograma?')) return; aiData().reports = []; persistAI(); aiState.overlay = ''; renderAssistant(); };
 }
 async function saveGeminiKey(e) {
   e.preventDefault();
@@ -2170,31 +1827,15 @@ async function saveGeminiKey(e) {
 
 function initAssistant() {
   if (!$('#aiPanel')) return;
-  $('#btnAI').onclick = () => (!$('#aiPanel').hidden && aiState.mode === 'gemini' ? closeAssistant() : openAssistant('gemini'));
-  $('#btnLocal').onclick = () => (!$('#aiPanel').hidden && aiState.mode === 'local' ? closeAssistant() : openAssistant('local'));
+  $('#btnAI').onclick = () => ($('#aiPanel').hidden ? openAssistant() : closeAssistant());
   $('#aiClose').onclick = closeAssistant;
-  $('#aiSwitch').onclick = () => { aiState.mode = 'gemini'; aiState.overlay = ''; renderAssistant(); };
   $('#aiInfoBtn').onclick = () => { aiState.overlay = aiState.overlay === 'info' ? '' : 'info'; renderAssistant(); };
-  $('#aiVerBtn').onclick = () => { aiState.overlay = aiState.overlay === 'versions' ? '' : 'versions'; renderAssistant(); };
   $('#aiAnalyze').onclick = () => aiAnalyze();
-  $('#aiAsk').onclick = () => { aiState.overlay = ''; renderAssistant(); $('#aiInput').focus(); $('#aiSugMenu').hidden = false; };
-  $('#aiRedoAll').onclick = () => aiRegenerate();
-  $('#aiSugBtn').onclick = () => { $('#aiSugMenu').hidden = !$('#aiSugMenu').hidden; };
-  $('#aiForm').onsubmit = (e) => { e.preventDefault(); $('#aiSugMenu').hidden = true; aiSend(); };
-  $('#aiInput').addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); $('#aiSugMenu').hidden = true; aiSend(); } });
-  $('#aiPvToggle').onclick = aiCompare; $('#aiPvApply').onclick = aiApply; $('#aiPvCancel').onclick = () => aiCancel();
-  $('#aiPvCompare2').onclick = aiCompare; $('#aiPvApply2').onclick = aiApply; $('#aiPvCancel2').onclick = () => aiCancel();
+  $('#aiOpenEditor').onclick = () => { closeAssistant(); startEdit(); };
   $('#gemSetup').onsubmit = saveGeminiKey;
   $('#gemCheck').onclick = async () => { const st = await refreshGemini(true); toast((st.ok ? '✓ ' : '⚠️ ') + st.message, 5000); };
   $('#gemCancel').onclick = () => { aiState.overlay = ''; renderAssistant(); };
-  api('/api/assistant/quick').then((q) => { aiState.quick = q; renderAssistant(); }).catch(() => {});
-  // toque (celular): o arrastar do canvas não é usado, então o clique chega direto
-  $('#diagram').addEventListener('click', (e) => { if (e.pointerType === 'touch' || e.detail === 0) aiPickNode(e.target.closest('g.vn[data-id], g.node[id^="flowchart-"]')); });
-  document.addEventListener('click', (e) => { if (!e.target.closest('#aiSugWrap')) $('#aiSugMenu').hidden = true; });
 }
-/** com o painel aberto, clicar num elemento do fluxograma limita o pedido a ele */
-function aiPickNode(g) {
-  if (!g || $('#aiPanel')?.hidden) return;
-  const id = g.dataset.id || (/^flowchart-(.+)-\d+$/.exec(g.id) || [])[1];
-  if (id && !/^(INICIO|FIM)/.test(id)) aiSelect(aiState.selected === id ? '' : id);
-}
+/** clicar num elemento do desenho com o painel aberto não faz nada de especial (o Gemini só avalia) */
+function aiPickNode() {}
+async function aiCancel() { state.aiPreview = null; }

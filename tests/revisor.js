@@ -121,7 +121,7 @@ async function test(name, fn) { try { await fn(); passed++; console.log('  ✓ '
     await test(`${tag} análise completa: notas, classificação, problemas com todos os campos`, async () => {
       reviewReply = (ctx) => {
         const n = node(ctx, /Informar valor/);
-        return { summary: 'O fluxo está perfeito em quase tudo.', scores: { fidelidade: 80, logica: 85, decisoes: 80, visual: 75, textos: 70, regrasTipo: 80 },
+        return { strengths: ['Segue a ordem do documento.', 'O passo P1 está perfeito.'], summary: 'O fluxo está perfeito em quase tudo.', scores: { fidelidade: 80, logica: 85, decisoes: 80, visual: 75, textos: 70, regrasTipo: 80 },
           problems: [{ severity: 'melhoria', category: 'textos', element: n.id, title: 'Texto incompleto', description: 'Falta a data.', reason: 'O documento pede valor e data.', pdfExcerpt: 'O colaborador informa o valor e a data', suggestion: 'Usar "Informar valor e data".', operations: [{ op: 'update_node', id: n.id, label: 'Informar valor e data' }] }], recommendRedo: false };
       };
       const r = await an(good);
@@ -129,6 +129,8 @@ async function test(name, fn) { try { await fn(); passed++; console.log('  ✓ '
       for (const k of ['fidelidade', 'logica', 'decisoes', 'visual', 'textos', 'regrasTipo', 'geral']) assert(Number.isInteger(r.scores[k]) && r.scores[k] >= 0 && r.scores[k] <= 100, k);
       assert(R.CLASSES.includes(r.classification));
       assert(!/perfeit/i.test(r.summary), 'nunca "perfeito"');
+      assert(Array.isArray(r.strengths) && r.strengths.length === 2 && !r.strengths.some((x) => /\bP\d\b|perfeit/.test(x)), 'o que está bom, em linguagem simples: ' + JSON.stringify(r.strengths));
+      assert(/O que está bom|strengths/.test(calls[calls.length - 1].system) && /Editor manual/.test(calls[calls.length - 1].system), 'o Gemini só avalia e orienta o Editor manual');
       const p = r.problems.find((x) => x.title === 'Texto incompleto');
       for (const f of ['id', 'severity', 'category', 'element', 'elementLabel', 'title', 'description', 'reason', 'pdfExcerpt', 'suggestion']) assert(f in p, f);
       assert(p.fixValid && p.safe && p.fixKind === 'texto', 'correção de texto ensaiada e segura');

@@ -827,3 +827,29 @@ body.ai-open #diagram g.vn, body.ai-open #diagram g.node { cursor: pointer; }
 .rp-full summary { cursor: pointer; color: var(--muted); font-size: 12.5px; }
 .rp-full p { margin: 6px 0; font-size: 12.5px; }
 #diagram [data-ai-hl] > g, #diagram g.node[data-ai-hl] > * { stroke: #e0a21b !important; stroke-width: 3px !important; }
+
+/* v4.7.0 — Gemini só avalia */
+.ai-foot-an { display: flex; flex-direction: column; gap: 6px; padding: 10px 14px 12px; }
+.ai-foot-an[hidden] { display: none; }
+.ai-editor-btn { height: 36px; border-radius: 10px; border: 1px solid var(--border-strong); background: var(--surface); font-weight: 600; font-size: 13px; color: var(--text-2); }
+.ai-intro ol { margin: 0; padding-left: 18px; } .ai-intro li { margin: 2px 0; }
+.ai-changed { border: 1px solid #c9b8ef; background: #f5f1fd; border-radius: 10px; padding: 10px 12px; font-size: 13px; display: flex; flex-direction: column; gap: 8px; }
+.ai-changed button { align-self: flex-start; border: 0; background: #5b3fa8; color: #fff; border-radius: 8px; padding: 6px 12px; font-weight: 600; font-size: 13px; }
+.ai-report.stale { opacity: .72; }
+.rp-sec h4 { margin: 4px 0 6px; font-size: 13px; display: flex; align-items: center; gap: 6px; }
+.rp-sec.good h4 { color: #1b7a43; } .rp-sec.good ul { margin: 0; padding-left: 20px; font-size: 13px; line-height: 1.5; }
+.rp-cmp div { font-size: 12.5px; }
+.rp-old { font-size: 12.5px; padding: 4px 0; border-bottom: 1px solid var(--border); } .rp-old small { color: var(--muted); margin-left: 6px; }
+.ai-preview-bar { display: none !important; }
+/* Editor manual no celular: a barra quebra em duas linhas e o "Salvar Edições" fica sempre visível */
+@media (max-width: 760px) {
+  .ve-top { flex-wrap: wrap; height: auto; gap: 6px 10px; padding: 8px 10px; }
+  .ve-title { order: 1; flex: 1 1 auto; } .ve-title small { display: none; }
+  .ve-actions { order: 2; gap: 6px; } .ve-actions .ve-status { display: none; }
+  .ve-actions .btn-outline { height: 36px; padding: 0 10px; font-size: 13px; }
+  .ve-save { height: 36px; padding: 0 12px; font-size: 13.5px; }
+  .ve-tools { order: 3; flex: 1 1 100%; margin: 0; overflow-x: auto; }
+}
+.ai-foot-an .rp-main { height: 42px; border: 0; border-radius: 10px; background: #5b3fa8; color: #fff; font-weight: 700; font-size: 14px; }
+.ai-foot-an .rp-main:disabled { opacity: .6; }
+.ai-foot-an .ai-editor-btn { height: 38px; border-radius: 10px; border: 1px solid var(--border-strong); background: var(--surface); }
