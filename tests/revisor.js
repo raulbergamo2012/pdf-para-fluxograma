@@ -216,14 +216,14 @@ async function test(name, fn) { try { await fn(); passed++; console.log('  ✓ '
       assert(e.action === 'regenerate' && e.requiresConfirmation);
     });
 
-    await test(`${tag} falha de conexão: mensagem curta + detalhes`, async () => {
+    await test(`${tag} falha de conexão e sobrecarga: mensagem curta + detalhes`, async () => {
       failMode = 'unavailable';
       const r = await an(good);
       failMode = '';
-      assert(r.error === 'unavailable' && r.short === 'Não foi possível conectar ao Gemini.' && /503|overloaded|indisponível/.test(r.detail));
+      assert(r.error === 'overloaded' && r.short === 'O Gemini está sobrecarregado no momento.' && /503/.test(r.detail));
       const keep = process.env.GEMINI_BASE_URL; process.env.GEMINI_BASE_URL = 'http://127.0.0.1:9/v1beta';
       const r2 = await an(good); process.env.GEMINI_BASE_URL = keep;
-      assert(r2.error === 'unavailable' && r2.short);
+      assert(r2.error === 'unavailable' && r2.short === 'Não foi possível conectar ao Gemini.');
     });
 
     await test(`${tag} resposta inválida: nova tentativa e erro claro`, async () => {

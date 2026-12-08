@@ -1747,6 +1747,7 @@ function aiMsgHtml(m) {
 function errorHtml(e) {
   return `<div class="ai-error"><b>${esc(e.short || 'Não foi possível conectar ao Gemini.')}</b>
     ${e.code === 'timeout' ? '<p class="ai-err-tip">Documentos grandes levam mais tempo. Tente de novo; se continuar, feche e abra o INICIAR.bat.</p>' : ''}
+    ${e.code === 'overloaded' ? '<p class="ai-err-tip">É uma sobrecarga temporária nos servidores do Google (comum no nível gratuito). O app já tentou de novo e com outros modelos Gemini. Aguarde alguns minutos e tente de novo.</p>' : ''}
     <div class="ai-err-act"><button type="button" id="aiRetry">Tentar novamente</button>${e.code === 'no_key' || e.code === 'bad_key' ? '<button type="button" id="aiErrKey">Configurar chave</button>' : ''}</div>
     ${e.detail ? `<details><summary>Ver detalhes</summary><p>${esc(e.detail)}</p></details>` : ''}</div>`;
 }
@@ -1769,7 +1770,7 @@ function reportHtml(r) {
     return `<div class="rp-group ${SEV[sev].cls}"><h4>${SEV[sev].name} <span>${ps.length}</span></h4>${ps.map((p) => problemHtml(p, fixable(p))).join('')}</div>`;
   }).join('');
   return `<div class="ai-report" data-report="${esc(r.id)}">
-    <div class="rp-head"><div><small>Análise · ${esc(r.versionLabel || '')} · ${new Date(r.at).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}</small>
+    <div class="rp-head"><div><small>Análise · ${esc(r.versionLabel || '')} · ${new Date(r.at).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}${r.model ? ' · ' + esc(r.model) : ''}</small>
       <span class="rp-class ${CLASS_CLS[r.classification] || ''}">${esc(r.classification)}</span></div>
       <div class="rp-score ${CLASS_CLS[r.classification] || ''}"><b>${r.scores.geral}</b><small>nota geral</small></div></div>
     ${c && c.before !== null ? `<div class="rp-cmp"><div>Nota anterior: <b>${c.before}</b> → Nova nota: <b>${c.after}</b> <span class="${c.delta >= 0 ? 'up' : 'down'}">${c.delta >= 0 ? '+' : ''}${c.delta}</span></div>

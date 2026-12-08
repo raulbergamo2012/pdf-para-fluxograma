@@ -49,6 +49,7 @@ const mock = http.createServer((req, res) => {
     const key = req.headers['x-goog-api-key'];
     if (failMode === 'bad_key' || key === 'CHAVE-INVALIDA-0000000000000') return send(400, { error: { code: 400, message: 'API key not valid. Please pass a valid API key.', status: 'INVALID_ARGUMENT', details: [{ reason: 'API_KEY_INVALID' }] } });
     if (failMode === 'unavailable') return send(503, { error: { code: 503, message: 'The model is overloaded.', status: 'UNAVAILABLE' } });
+    if (failMode === 'busyPrimary' && /gemini-3\.8-flash/.test(req.url)) return send(503, { error: { code: 503, message: 'This model is currently experiencing high demand. Spikes in demand are usually temporary. Please try again later.', status: 'UNAVAILABLE' } });
     if (failMode === 'once503') { failMode = ''; return send(503, { error: { code: 503, message: 'The model is overloaded.', status: 'UNAVAILABLE' } }); }
     if (failMode === 'slow') return setTimeout(() => { try { send(200, { candidates: [] }); } catch { /* cliente já desistiu */ } }, 1500);
     if (failMode === 'nothinking' && req.method === 'POST' && /thinkingConfig/.test(body)) return send(400, { error: { code: 400, message: 'Invalid JSON payload received. Unknown name "thinkingConfig" at \'generation_config\': Cannot find field.', status: 'INVALID_ARGUMENT' } });
@@ -62,7 +63,7 @@ const mock = http.createServer((req, res) => {
     const withCtx = [...j.contents].reverse().find((c) => c.role === 'user' && c.parts[0].text.includes('CONTEXTO ATUAL (JSON):')).parts[0].text;
     const ctx = JSON.parse(/CONTEXTO ATUAL \(JSON\):\n([\s\S]*?)\n\nPEDIDO DO USUÁRIO:/.exec(withCtx)?.[1] || 'null');
     const pedido = (/PEDIDO DO USUÁRIO: ([\s\S]*)$/.exec(withCtx) || [])[1] || withCtx;
-    calls.push({ ctx, pedido, contents: j.contents, system: j.systemInstruction.parts[0].text, thinking: j.generationConfig.thinkingConfig });
+    calls.push({ url: req.url, ctx, pedido, contents: j.contents, system: j.systemInstruction.parts[0].text, thinking: j.generationConfig.thinkingConfig });
     const out = failMode === 'garbage' ? { resposta: 'não sei o formato' } : reply(ctx, pedido, j.contents);
     send(200, { candidates: [{ content: { role: 'model', parts: [{ text: typeof out === 'string' ? out : JSON.stringify(out) }] }, finishReason: 'STOP' }] });
   });
@@ -274,11 +275,11 @@ function sound(r, type) {
     assert(r.error === 'bad_key' && /chave do Gemini foi recusada/.test(r.message) && !r.previewCode);
     assert(!st.ok && st.code === 'bad_key');
   });
-  await test('Gemini indisponível (503 e sem conexão)', async () => {
+  await test('Gemini sobrecarregado (503 em todos os modelos) e sem conexão', async () => {
     failMode = 'unavailable';
     const r = await ask(code, 'raias', text, 'Reduza os textos.');
     failMode = '';
-    assert(r.error === 'unavailable' && /indisponível/.test(r.message));
+    assert(r.error === 'overloaded' && /sobrecarregados/.test(r.message) && r.short === 'O Gemini está sobrecarregado no momento.', JSON.stringify(r).slice(0, 200));
     const keep = process.env.GEMINI_BASE_URL;
     process.env.GEMINI_BASE_URL = 'http://127.0.0.1:9/v1beta';
     const r2 = await ask(code, 'raias', text, 'Reduza os textos.');
@@ -324,6 +325,21 @@ function sound(r, type) {
     const r = await ask(code, 'raias', text, 'Reduza os textos.');
     failMode = ''; delete process.env.GEMINI_TIMEOUT_MS;
     assert(r.error === 'timeout' && r.short === 'O Gemini demorou demais para responder.' && /demorou demais/.test(r.message) && /0 s/.test(r.detail), JSON.stringify(r).slice(0, 300));
+  });
+  await test('modelo principal sobrecarregado ("high demand"): outro modelo Gemini responde', async () => {
+    failMode = 'busyPrimary';
+    reply = () => ({ intent: 'informar', message: 'Respondido pelo reserva.', operations: [], warnings: [], requiresConfirmation: false });
+    const r = await ask(code, 'raias', text, 'Oi');
+    failMode = '';
+    assert(!r.error && r.message === 'Respondido pelo reserva.' && r.model === G.DEFAULT_FALLBACKS[0], JSON.stringify(r).slice(0, 200));
+    assert(/gemini-3\.6-flash/.test(calls[calls.length - 1].url));
+  });
+  await test('GEMINI_FALLBACK_MODELS=off: sem reserva, erro "sobrecarregado" claro', async () => {
+    process.env.GEMINI_FALLBACK_MODELS = 'off';
+    failMode = 'busyPrimary';
+    const r = await ask(code, 'raias', text, 'Oi');
+    failMode = ''; delete process.env.GEMINI_FALLBACK_MODELS;
+    assert(r.error === 'overloaded' && /HTTP 503/.test(r.detail));
   });
   await test('limite de uso (429)', async () => {
     failMode = 'quota';

@@ -16,6 +16,21 @@ Aplicação local que transforma documentações (PDFs do Confluence, manuais, p
 
 Não há `npm install`: o projeto não tem dependências, e o Mermaid e o pdf.js já estão em `public/vendor`. Tudo funciona sem internet.
 
+## Novidades da versão 4.5.3: Gemini sobrecarregado ("high demand")
+
+- **Sintoma:** depois da v4.5.2, o Google passou a responder rápido, mas com **HTTP 503: "This model is currently
+  experiencing high demand"**. O modelo estava sobrecarregado no Google, algo comum no nível gratuito.
+- **O app agora:**
+  - tenta de novo com espera crescente: 2,5 s e depois 7,5 s;
+  - se continuar sobrecarregado, troca para outro modelo Gemini (`gemini-3.6-flash`, depois `gemini-3.5-flash-lite`,
+    depois `gemini-flash-latest`);
+  - informa no relatório qual modelo respondeu.
+- **Mensagem certa:** se todos estiverem sobrecarregados, o painel diz **"O Gemini está sobrecarregado no momento."**, e
+  não mais "não foi possível conectar".
+- **Configuração opcional:**
+  - `GEMINI_FALLBACK_MODELS=modelo1,modelo2` escolhe os modelos reserva;
+  - `GEMINI_FALLBACK_MODELS=off` desliga as reservas.
+
 ## Novidades da versão 4.5.2: Gemini responde (sem ficar minutos esperando)
 
 - **Sintoma:** mesmo esperando 4 minutos, a análise não voltava. Já o "Refazer", que manda o mesmo PDF, respondia em
