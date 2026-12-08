@@ -88,6 +88,31 @@ async function test(name, fn) { try { await fn(); passed++; console.log('  ✓ '
     assert(!R.CLASSES.some((c) => /perfeit/i.test(c)));
   });
 
+  console.log('Linguagem simples e Funcional simplificado');
+  await test('textos sem ids internos nem códigos de tipo', () => {
+    const m = fromMermaid('%% tipo: raias\nflowchart TD\n INICIO(["Início"]) --> P3["Escolher e-mail"]\n P3 --> D4{"Deseja digitar seu nome?"}\n D4 -->|Sim| FIM(["Fim"])\n D4 -->|Não| FIM');
+    const h = R.humanize("O nó D4 vem depois de 'Escolher e-mail' (P3).", m);
+    assert(!/\b(D4|P3)\b/.test(h) && /"Deseja digitar seu nome\?"/.test(h), h);
+  });
+  await test('"antes → depois" de cada correção, em linhas curtas', () => {
+    const l = R.changeLines({ changed: [{ label: 'Digitar seu nome', changes: ['texto: "Deseja digitar seu nome?" → "Digitar seu nome"', 'símbolo: decision → process'] }], added: [{ label: 'Informar e-mail' }], removed: [], edgesAdded: [], edgesRemoved: [] });
+    assert.deepStrictEqual(l, ['“Deseja digitar seu nome?” → “Digitar seu nome”', '“Digitar seu nome” deixa de ser pergunta', '+ “Informar e-mail”']);
+  });
+  await test('Funcional simplificado (sem raias): falta de raias NÃO é problema', async () => {
+    const SIMPLE = 'Cadastro\n1. Abra o site.\n2. Escolha um e-mail.\n3. Digite seu nome.\n4. Crie uma senha.';
+    const code = gen(SIMPLE, 'raias');
+    assert(R.isSimplified(fromMermaid(code), 'raias'), 'documento sem responsáveis gera o Funcional simplificado');
+    reviewReply = () => ({ summary: 's', scores: { fidelidade: 90, logica: 90, decisoes: 90, visual: 90, textos: 90, regrasTipo: 40 }, problems: [
+      { severity: 'critico', category: 'regrasTipo', element: '', title: 'Ausência de raias no fluxograma funcional', description: 'A lista de raias está vazia e nenhum nó possui responsável atribuído.', reason: 'r', suggestion: 'Criar raias.' },
+      { severity: 'melhoria', category: 'textos', element: '', title: 'Título genérico', description: 'd', reason: 'r', suggestion: 's' }] });
+    const r = await R.analyze({ code, type: 'raias', text: SIMPLE }, G);
+    assert(!r.problems.some((p) => /raias/i.test(p.title)), 'falso alarme de raias descartado');
+    assert(r.problems.some((p) => p.title === 'Título genérico'), 'os outros problemas continuam');
+    assert(!r.problems.some((p) => /Raias são responsáveis|responsável inventado|responsabilidade visíveis/i.test(p.title)), 'critérios de raias não se aplicam');
+    const c = calls[calls.length - 1];
+    assert(/SIMPLIFICADO/.test(c.system) && /SIMPLIFICADO/.test(c.ctx.formato), 'o Gemini é avisado');
+  });
+
   for (const type of TYPES) {
     const good = gen(DOC, type), bad = broken(good);
     const tag = `[${type}]`;
@@ -107,6 +132,7 @@ async function test(name, fn) { try { await fn(); passed++; console.log('  ✓ '
       const p = r.problems.find((x) => x.title === 'Texto incompleto');
       for (const f of ['id', 'severity', 'category', 'element', 'elementLabel', 'title', 'description', 'reason', 'pdfExcerpt', 'suggestion']) assert(f in p, f);
       assert(p.fixValid && p.safe && p.fixKind === 'texto', 'correção de texto ensaiada e segura');
+      assert.deepStrictEqual(p.change, ['“Informar valor” → “Informar valor e data”'], 'mostra antes → depois');
       const c = calls[calls.length - 1];
       assert(c.isReview && c.ctx.tipo === type && c.ctx.documento.texto.includes('reembolso') && Array.isArray(c.ctx.verificacoesAutomaticas));
       assert(type === 'raias' || /NÃO usa raias/.test(c.system), 'não exige raias onde o tipo não usa');
@@ -116,9 +142,9 @@ async function test(name, fn) { try { await fn(); passed++; console.log('  ✓ '
       reviewReply = () => ({ summary: 'ok', scores: { fidelidade: 95, logica: 95, decisoes: 95, visual: 95, textos: 95, regrasTipo: 95 }, problems: [] });
       const r = await an(bad);
       const crit = r.problems.filter((p) => p.severity === 'critico'), adapt = r.problems.filter((p) => p.severity === 'adaptacao');
-      assert(crit.some((p) => p.title === 'Etapa do PDF ausente' && /pagamento/.test(p.pdfExcerpt)), 'etapa removida = crítico com trecho do PDF');
+      assert(crit.some((p) => p.title === 'Falta um passo do PDF' && /pagamento/.test(p.pdfExcerpt)), 'etapa removida = crítico com trecho do PDF');
       assert(adapt.some((p) => p.elementLabel.startsWith('Enviar relatório')), 'elemento fora do PDF = adaptação');
-      assert(r.problems.some((p) => p.severity === 'melhoria' && p.title === 'Texto longo'), 'texto longo = melhoria');
+      assert(r.problems.some((p) => p.severity === 'melhoria' && p.title === 'Texto longo demais'), 'texto longo = melhoria');
       assert(r.scores.fidelidade <= 69 && r.scores.geral <= 79 && r.classification !== 'Aprovado');
       assert.strictEqual(r.problems[0].severity, 'critico', 'críticos primeiro');
     });
@@ -142,7 +168,7 @@ async function test(name, fn) { try { await fn(); passed++; console.log('  ✓ '
       reviewReply = () => ({ summary: 's', scores: { fidelidade: 70, logica: 90, decisoes: 90, visual: 90, textos: 80, regrasTipo: 90 }, problems: [] });
       const before = bad;
       const r = await an(bad);
-      const long = r.problems.find((p) => p.title === 'Texto longo');
+      const long = r.problems.find((p) => p.title === 'Texto longo demais');
       const n0 = calls.length;
       const f = await R.fixProblems({ code: bad, type, text: DOC, problems: [long] }, G);
       assert.strictEqual(calls.length, n0, 'correção já ensaiada: não precisa chamar o Gemini');
@@ -168,6 +194,12 @@ async function test(name, fn) { try { await fn(); passed++; console.log('  ✓ '
       const fc = await R.fixProblems({ code: bad, type, text: DOC, problems: crit }, G);
       assert(calls.length > n0 && /Corrija somente estes problemas/.test(calls[calls.length - 1].ped), 'pede ao Gemini');
       assert(fc.previewCode && fc.validation.ok && fc.fixed.length === crit.length && fc.requiresConfirmation, 'lógica: sempre com confirmação');
+      // lote misto: as correções prontas NÃO se perdem quando o resto vai ao Gemini
+      const mixed = [...safe, ...crit];
+      const fm = await R.fixProblems({ code: bad, type, text: DOC, problems: mixed }, G);
+      assert(fm.previewCode && fm.validation.ok && fm.fixed.length === mixed.length, 'lote misto: ' + fm.message);
+      assert(fm.previewCode.includes('Informar valor e data') && /Realizar pagamento/.test(fm.previewCode), 'prontas + Gemini na mesma prévia');
+      assert(fm.diff.added.some((x) => /Realizar pagamento/.test(x.label)) && fm.diff.changed.some((x) => /Informar valor e data/.test(x.label)), 'diferenças contra o original');
     });
 
     await test(`${tag} correção inválida não pode ser aplicada`, async () => {
@@ -187,14 +219,14 @@ async function test(name, fn) { try { await fn(); passed++; console.log('  ✓ '
     await test(`${tag} aplicação + reanálise + comparação de notas`, async () => {
       reviewReply = () => ({ summary: 's', scores: { fidelidade: 70, logica: 90, decisoes: 90, visual: 90, textos: 80, regrasTipo: 90 }, problems: [] });
       const r1 = await an(bad);
-      const long = r1.problems.find((p) => p.title === 'Texto longo');
+      const long = r1.problems.find((p) => p.title === 'Texto longo demais');
       const f = await R.fixProblems({ code: bad, type, text: DOC, problems: [long] }, G);
       const applied = f.previewCode;   // "Aplicar"
       const r2 = await an(applied, { previous: r1, changes: f.diff.changed.length });
       const c = r2.comparison;
       assert(c && c.before === r1.scores.geral && c.after === r2.scores.geral && c.after >= c.before, `nota ${c && c.before} → ${c && c.after}`);
-      assert(c.resolved.some((x) => x.startsWith('Texto longo')), 'resolvido');
-      assert(c.remaining.some((x) => x.startsWith('Etapa do PDF ausente')), 'restante');
+      assert(c.resolved.some((x) => x.startsWith('Texto longo demais')), 'resolvido');
+      assert(c.remaining.some((x) => x.startsWith('Falta um passo do PDF')), 'restante');
       assert(Array.isArray(c.newProblems) && c.changes === 1);
       assert(calls[calls.length - 1].ctx.analiseAnterior.notaGeral === r1.scores.geral, 'o Gemini recebe a análise anterior');
     });

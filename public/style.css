@@ -801,3 +801,29 @@ body.ai-open #diagram g.vn, body.ai-open #diagram g.node { cursor: pointer; }
   .ai-preview-bar { max-width: calc(100vw - 24px); } .ai-preview-bar b { overflow: hidden; text-overflow: ellipsis; }
   .ai-panel.has-pv .ai-sug, .ai-panel.has-pv #aiSelected { display: none; }
 }
+
+/* v4.6.0 — relatório mais claro */
+.rp-top { display: flex; gap: 12px; align-items: center; }
+.rp-big { font-size: 34px; line-height: 1; font-weight: 700; }
+.rp-big.ok { color: #1b7a43; } .rp-big.good { color: #2f6f8f; } .rp-big.warn { color: #8a5a00; } .rp-big.bad { color: #b3261e; }
+.rp-line { margin: 4px 0 0; font-size: 13px; color: var(--text-2); line-height: 1.4; }
+.rp-list { display: flex; flex-direction: column; gap: 8px; }
+.rp-prob { margin: 0; }
+.rp-p-head { display: flex; align-items: center; gap: 6px; } .rp-p-head b { flex: 1; font-size: 13.5px; }
+.rp-p-head .ti { font-size: 17px; } .rp-prob.crit .rp-p-head .ti { color: #d4483e; } .rp-prob.imp .rp-p-head .ti { color: #3a8bb5; } .rp-prob.adp .rp-p-head .ti { color: #c98a12; }
+.rp-tag { font-size: 10.5px; border-radius: 999px; padding: 1px 7px; font-weight: 600; white-space: nowrap; }
+.rp-prob.crit .rp-tag { background: #fdeceb; color: #b3261e; } .rp-prob.imp .rp-tag { background: #e6f2f8; color: #2f6f8f; } .rp-prob.adp .rp-tag { background: #fff3d6; color: #8a5a00; }
+.rp-p-why { margin: 4px 0 0 23px; font-size: 12.5px; color: var(--text-2); line-height: 1.4; }
+.rp-change { margin: 6px 0 0 23px; padding: 5px 8px; border-radius: 7px; background: var(--surface-2); font-size: 12.5px; line-height: 1.45; }
+.rp-change.sug { color: var(--text-2); font-style: italic; }
+.rp-p-act { display: flex; align-items: center; gap: 10px; margin: 8px 0 0 23px; }
+.rp-p-act .link, .rp-alt .link, .rp-ign { border: 0; background: none; padding: 0; color: #5b3fa8; font-size: 12px; cursor: pointer; }
+.rp-p-opts { display: flex; flex-wrap: wrap; gap: 4px; margin: 6px 0 0 23px; }
+.rp-p-opts button { border: 1px solid var(--border); background: var(--surface); border-radius: 7px; padding: 3px 8px; font-size: 11.5px; color: var(--text-2); }
+.rp-p-more, .rp-p-pdf { margin-left: 23px; }
+.rp-main { width: 100%; height: 40px; border: 0; border-radius: 10px; background: #5b3fa8; color: #fff; font-weight: 700; font-size: 14px; }
+.rp-alt { display: flex; flex-wrap: wrap; gap: 6px 14px; justify-content: center; font-size: 12px; }
+.rp-hint { font-size: 12.5px; margin: 0; }
+.rp-full summary { cursor: pointer; color: var(--muted); font-size: 12.5px; }
+.rp-full p { margin: 6px 0; font-size: 12.5px; }
+#diagram [data-ai-hl] > g, #diagram g.node[data-ai-hl] > * { stroke: #e0a21b !important; stroke-width: 3px !important; }

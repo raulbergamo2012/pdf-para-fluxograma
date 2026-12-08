@@ -16,6 +16,27 @@ Aplicação local que transforma documentações (PDFs do Confluence, manuais, p
 
 Não há `npm install`: o projeto não tem dependências, e o Mermaid e o pdf.js já estão em `public/vendor`. Tudo funciona sem internet.
 
+## Novidades da versão 4.6.0: análise do Gemini mais clara e fácil de usar
+
+- **Sem falso alarme de raias:** quando o fluxograma é **Funcional simplificado (por etapas, sem raias)**, a falta de
+  raias é intencional, porque o documento não diz quem faz cada passo. O Gemini é avisado, as cobranças de
+  raias e responsáveis são descartadas e os critérios de raias deixam de valer.
+- **Linguagem simples:** títulos curtos ("Falta um passo do PDF", "Texto longo demais", "Passo que não está no PDF"),
+  uma frase de explicação e nada de códigos internos (P3, D4, "nó", "raias"). Se o Gemini escrever um código, o app
+  troca pelo texto da etapa.
+- **Antes → depois em cada problema:** por exemplo "“Deseja digitar seu nome?” → “Digitar seu nome”", antes de clicar.
+  Quando ainda não há correção pronta, aparece a sugestão.
+- **Um botão principal:** **"Corrigir os N e ver a prévia"**. Passos que não estão no PDF ficam para você decidir um a
+  um. As alternativas ficam discretas: "Escolher quais corrigir", "Só os importantes" e "Só os ajustes seguros".
+- **Opções guardadas:** em cada problema aparecem só **Corrigir** e **Mais opções** (Ignorar, Explicar, Localizar no fluxo,
+  Localizar no PDF).
+- **Resultado em uma frase:** "Melhorou desde a última análise (era 79). Faltam 2 ajustes (nenhum importante)." As notas
+  por critério, o resumo do Gemini e a comparação detalhada ficam em **"Ver análise completa"**.
+- **Destaque no desenho:** passar o mouse num problema (ou abrir "Mais opções") destaca a etapa no desenho.
+- **Correção corrigida:** num lote com correções prontas e outras que precisam do Gemini, as prontas não se perdem
+  mais. Elas são aplicadas primeiro, o Gemini corrige o restante sobre esse resultado e a prévia mostra tudo junto,
+  validado contra o original.
+
 ## Novidades da versão 4.5.3: Gemini sobrecarregado ("high demand")
 
 - **Sintoma:** depois da v4.5.2, o Google passou a responder rápido, mas com **HTTP 503: "This model is currently

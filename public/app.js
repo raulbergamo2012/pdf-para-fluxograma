@@ -1599,7 +1599,7 @@ const SEV = { critico: { name: 'Problemas críticos', one: 'Crítico', cls: 'cri
 const CAT_NAMES = { fidelidade: 'Fidelidade ao documento', logica: 'Lógica do processo', decisoes: 'Decisões e caminhos', visual: 'Organização visual', textos: 'Clareza dos textos', regrasTipo: 'Regras do tipo selecionado' };
 const CLASS_CLS = { 'Aprovado': 'ok', 'Bom, com ajustes': 'good', 'Requer revisão': 'warn', 'Problemas críticos': 'bad' };
 const REDO_CONFIRM = 'O fluxograma será reconstruído com base no documento. A versão atual será preservada. Deseja continuar?';
-const aiState = { mode: 'gemini', overlay: '', selected: '', busy: '', quick: null, gem: null, error: null, open: new Set(), pdfOpen: new Set(), showIgnored: false, sel: new Set() };
+const aiState = { mode: 'gemini', overlay: '', selected: '', busy: '', quick: null, gem: null, error: null, open: new Set(), pdfOpen: new Set(), more: new Set(), choose: false, showIgnored: false, sel: new Set() };
 const GEMINI_QUICK = [
   { label: 'Corrigir somente os problemas críticos', text: 'Corrija somente os problemas críticos da última análise.' },
   { label: 'Corrigir decisões', text: 'Revise as decisões: losango só onde o documento traz uma condição real com caminhos diferentes, e saídas coerentes.' },
@@ -1758,42 +1758,52 @@ function scoreBar(label, v) {
   const cls = v >= 85 ? 'ok' : v >= 70 ? 'good' : v >= 50 ? 'warn' : 'bad';
   return `<div class="sc-row"><span>${esc(label)}</span><div class="sc-bar"><i class="${cls}" style="width:${v}%"></i></div><b>${v}</b></div>`;
 }
+const SEV_TAG = { critico: 'Importante', melhoria: 'Melhoria', adaptacao: 'Confirmar' };
+const SEV_ICON = { critico: 'ti-alert-circle', melhoria: 'ti-bulb', adaptacao: 'ti-help-circle' };
+/** frase única do resultado: como está e o que falta */
+function reportSentence(r, pending) {
+  const c = r.comparison, n = pending.length;
+  const trend = c && c.before !== null ? (c.delta > 0 ? `Melhorou desde a última análise (era ${c.before}).` : c.delta < 0 ? `Piorou desde a última análise (era ${c.before}).` : 'Mesma nota da última análise.') : '';
+  const opt = n && !pending.some((p) => p.severity === 'critico') ? (n > 1 ? ' (nenhum importante)' : ' (não é importante)') : '';
+  const rest = n ? `${trend ? 'Faltam' : 'Há'} ${n} ${n > 1 ? 'ajustes' : 'ajuste'}${trend ? '' : ' para fazer'}${opt}.` : 'Nenhum ajuste pendente.';
+  return `${trend} ${rest}`.trim();
+}
 function reportHtml(r) {
   const current = reportIsCurrent(r);
   const vis = r.problems.filter((p) => !p.ignored), ign = r.problems.filter((p) => p.ignored);
-  const fixable = (p) => current && !p.ignored;
+  const main = vis.filter((p) => p.severity !== 'adaptacao');               // o botão principal não remove passos sem pedir
   const crit = vis.filter((p) => p.severity === 'critico'), safe = vis.filter((p) => p.safe), selected = vis.filter((p) => aiState.sel.has(p.id));
-  const c = r.comparison;
-  const groups = ['critico', 'melhoria', 'adaptacao'].map((sev) => {
-    const ps = vis.filter((p) => p.severity === sev);
-    if (!ps.length) return '';
-    return `<div class="rp-group ${SEV[sev].cls}"><h4>${SEV[sev].name} <span>${ps.length}</span></h4>${ps.map((p) => problemHtml(p, fixable(p))).join('')}</div>`;
-  }).join('');
+  const cls = CLASS_CLS[r.classification] || '', c = r.comparison;
   return `<div class="ai-report" data-report="${esc(r.id)}">
-    <div class="rp-head"><div><small>Análise · ${esc(r.versionLabel || '')} · ${new Date(r.at).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}${r.model ? ' · ' + esc(r.model) : ''}</small>
-      <span class="rp-class ${CLASS_CLS[r.classification] || ''}">${esc(r.classification)}</span></div>
-      <div class="rp-score ${CLASS_CLS[r.classification] || ''}"><b>${r.scores.geral}</b><small>nota geral</small></div></div>
-    ${c && c.before !== null ? `<div class="rp-cmp"><div>Nota anterior: <b>${c.before}</b> → Nova nota: <b>${c.after}</b> <span class="${c.delta >= 0 ? 'up' : 'down'}">${c.delta >= 0 ? '+' : ''}${c.delta}</span></div>
-      <div class="rp-cmp-n"><span>✓ ${c.resolved.length} resolvido(s)</span><span>• ${c.remaining.length} restante(s)</span><span>${c.newProblems.length ? '⚠ ' : ''}${c.newProblems.length} novo(s)</span><span>${c.changes} alteração(ões)</span></div>
-      ${(c.resolved.length || c.newProblems.length) ? `<details><summary>Ver detalhes</summary>${c.resolved.length ? `<p><b>Resolvidos:</b> ${c.resolved.map(esc).join('; ')}</p>` : ''}${c.newProblems.length ? `<p><b>Novos:</b> ${c.newProblems.map(esc).join('; ')}</p>` : ''}${c.remaining.length ? `<p><b>Restantes:</b> ${c.remaining.map(esc).join('; ')}</p>` : ''}</details>` : ''}</div>` : ''}
-    <p class="rp-sum">${esc(r.summary)}</p>
-    ${r.counts.critico && r.scores.geral === 79 ? '<p class="muted rp-cap">Enquanto houver problema crítico, a nota geral fica no máximo em 79.</p>' : ''}
-    <details class="rp-scores"${c ? '' : ' open'}><summary>Notas por critério</summary>${Object.keys(CAT_NAMES).map((k) => scoreBar(CAT_NAMES[k], r.scores[k])).join('')}</details>
-    ${r.recommendRedo ? `<div class="rp-redo"><b>Refazer pode ser melhor:</b> ${esc(r.redoReason)} <button type="button" id="rpRedo">Refazer fluxograma</button></div>` : ''}
-    ${!current ? '<p class="rp-stale">Esta análise é de outra versão do fluxograma. Clique em Analisar para ver o estado atual.</p>' : ''}
-    ${current && vis.length ? `<div class="rp-batch">${crit.length ? `<button type="button" data-batch="crit">Corrigir problemas críticos (${crit.length})</button>` : ''}${selected.length ? `<button type="button" data-batch="sel">Corrigir selecionados (${selected.length})</button>` : ''}${safe.length ? `<button type="button" data-batch="safe">Corrigir todos os ajustes seguros (${safe.length})</button>` : ''}</div>` : ''}
-    ${groups || '<p class="muted">Nenhum problema encontrado nesta análise.</p>'}
+    <div class="rp-top"><b class="rp-big ${cls}">${r.scores.geral}</b><div><span class="rp-class ${cls}">${esc(r.classification)}</span><p class="rp-line">${esc(reportSentence(r, vis))}</p></div></div>
+    ${r.recommendRedo ? `<div class="rp-redo"><b>Talvez seja melhor refazer.</b> ${esc(r.redoReason)} <button type="button" id="rpRedo">Refazer fluxograma</button></div>` : ''}
+    ${!current ? '<p class="rp-stale">Esta análise é de outra versão. Clique em Analisar para ver o estado atual.</p>' : ''}
+    ${vis.length ? `<div class="rp-list">${vis.map((p) => problemHtml(p, current)).join('')}</div>` : '<p class="muted">Nada a ajustar nesta análise.</p>'}
+    ${current && main.length ? `<button type="button" class="rp-main" data-batch="main">Corrigir ${main.length > 1 ? `os ${main.length}` : 'este'} e ver a prévia</button>` : ''}
+    ${current && !main.length && vis.length ? '<p class="muted rp-hint">Decida, em cada passo acima, se ele fica (Ignorar) ou sai (Corrigir).</p>' : ''}
+    ${current && vis.length > 1 ? `<div class="rp-alt">${aiState.choose ? (selected.length ? `<button type="button" class="link" data-batch="sel">Corrigir os ${selected.length} marcados</button>` : '<span class="muted">Marque os que quer corrigir</span>') + '<button type="button" class="link" id="rpChoose">Cancelar escolha</button>' : `<button type="button" class="link" id="rpChoose">Escolher quais corrigir</button>${crit.length && crit.length < vis.length ? `<button type="button" class="link" data-batch="crit">Só os importantes (${crit.length})</button>` : ''}${safe.length && safe.length < vis.length ? `<button type="button" class="link" data-batch="safe">Só os ajustes seguros (${safe.length})</button>` : ''}`}</div>` : ''}
     ${ign.length ? `<button type="button" class="link rp-ign" id="rpIgn">${aiState.showIgnored ? 'Ocultar' : 'Mostrar'} ${ign.length} ignorado(s)</button>${aiState.showIgnored ? ign.map((p) => problemHtml(p, false)).join('') : ''}` : ''}
+    <details class="rp-full"><summary>Ver análise completa</summary>
+      <p>${esc(r.summary)}</p>
+      ${r.counts.critico && r.scores.geral === 79 ? '<p class="muted">Enquanto houver ponto importante pendente, a nota geral fica no máximo em 79.</p>' : ''}
+      ${Object.keys(CAT_NAMES).map((k) => scoreBar(CAT_NAMES[k], r.scores[k])).join('')}
+      ${c && c.before !== null ? `<p class="muted">Comparado com a análise anterior: nota ${c.before} → ${c.after}; ${c.resolved.length} resolvido(s), ${c.remaining.length} restante(s), ${c.newProblems.length} novo(s); ${c.changes} alteração(ões).</p>${c.resolved.length ? `<p class="muted"><b>Resolvidos:</b> ${c.resolved.map(esc).join('; ')}</p>` : ''}${c.newProblems.length ? `<p class="muted"><b>Novos:</b> ${c.newProblems.map(esc).join('; ')}</p>` : ''}` : ''}
+      <p class="muted">${esc(r.versionLabel || '')} · ${new Date(r.at).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' })}${r.model ? ' · ' + esc(r.model) : ''}</p>
+    </details>
   </div>`;
 }
 function problemHtml(p, fixable) {
-  const open = aiState.open.has(p.id), pdf = aiState.pdfOpen.has(p.id);
-  return `<div class="rp-prob ${SEV[p.severity].cls}${p.ignored ? ' ignored' : ''}" data-pid="${esc(p.id)}">
-    <div class="rp-p-top">${fixable ? `<input type="checkbox" data-psel="${esc(p.id)}"${aiState.sel.has(p.id) ? ' checked' : ''} aria-label="Selecionar">` : ''}
-      <div class="rp-p-main"><b>${esc(p.title)}</b>${p.elementLabel ? ` <span class="rp-el">${esc(p.elementLabel)}</span>` : ''}<p>${esc(p.description)}</p></div></div>
-    ${open ? `<div class="rp-p-more"><p><b>Por que é um problema:</b> ${esc(p.reason || '—')}</p><p><b>Sugestão:</b> ${esc(p.suggestion || '—')}</p><p class="muted">Gravidade: ${SEV[p.severity].one} · ${esc(CAT_NAMES[p.category] || p.category)} · origem: ${esc(p.source || '')}${p.fixValid ? ` · correção pronta (${esc(AI_MODES[p.fixKind] || p.fixKind)})` : ' · o Gemini propõe a correção ao clicar em Corrigir'}</p></div>` : ''}
-    ${pdf ? `<div class="rp-p-pdf">${p.pdfExcerpt ? `<b>Trecho do PDF:</b> “${esc(p.pdfExcerpt)}”` : 'Sem trecho correspondente no documento.'}</div>` : ''}
-    <div class="rp-p-act">${fixable ? `<button type="button" data-pfix="${esc(p.id)}" class="pri">Corrigir</button>` : ''}${p.ignored ? `<button type="button" data-punign="${esc(p.id)}">Considerar de novo</button>` : `<button type="button" data-pign="${esc(p.id)}">Ignorar</button>`}<button type="button" data-pexp="${esc(p.id)}">${open ? 'Fechar explicação' : 'Explicar'}</button>${p.element ? `<button type="button" data-ploc="${esc(p.id)}">Localizar no fluxo</button>` : ''}<button type="button" data-ppdf="${esc(p.id)}">Localizar no PDF</button></div>
+  const more = aiState.more.has(p.id), open = aiState.open.has(p.id), pdf = aiState.pdfOpen.has(p.id);
+  fixable = fixable && !p.ignored;
+  const change = (p.change || []).length ? `<div class="rp-change">${p.change.map((l) => `<div>${esc(l)}</div>`).join('')}</div>` : p.suggestion ? `<div class="rp-change sug">${esc(p.suggestion)}</div>` : '';
+  return `<div class="rp-prob ${SEV[p.severity].cls}${p.ignored ? ' ignored' : ''}" data-pid="${esc(p.id)}" data-el="${esc(p.element || '')}">
+    <div class="rp-p-head">${aiState.choose && fixable ? `<input type="checkbox" data-psel="${esc(p.id)}"${aiState.sel.has(p.id) ? ' checked' : ''} aria-label="Marcar para corrigir">` : `<i class="ti ${SEV_ICON[p.severity]}" aria-hidden="true"></i>`}<b>${esc(p.title)}</b><span class="rp-tag">${SEV_TAG[p.severity]}</span></div>
+    <p class="rp-p-why">${esc(p.description)}</p>
+    ${change}
+    <div class="rp-p-act">${fixable ? `<button type="button" data-pfix="${esc(p.id)}" class="pri">Corrigir</button>` : ''}${p.ignored ? `<button type="button" data-punign="${esc(p.id)}">Considerar de novo</button>` : ''}<button type="button" class="link" data-pmore="${esc(p.id)}">${more ? 'Menos opções ▴' : 'Mais opções ▾'}</button></div>
+    ${more ? `<div class="rp-p-opts">${p.ignored ? '' : `<button type="button" data-pign="${esc(p.id)}">Ignorar</button>`}<button type="button" data-pexp="${esc(p.id)}">${open ? 'Fechar explicação' : 'Explicar'}</button>${p.element ? `<button type="button" data-ploc="${esc(p.id)}">Localizar no fluxo</button>` : ''}<button type="button" data-ppdf="${esc(p.id)}">Localizar no PDF</button></div>` : ''}
+    ${more && open ? `<div class="rp-p-more"><p><b>Por quê:</b> ${esc(p.reason || '—')}</p><p><b>Sugestão:</b> ${esc(p.suggestion || '—')}</p><p class="muted">${SEV_TAG[p.severity]} · ${esc(CAT_NAMES[p.category] || p.category)} · ${esc(p.source || '')}</p></div>` : ''}
+    ${more && pdf ? `<div class="rp-p-pdf">${p.pdfExcerpt ? `<b>No PDF:</b> “${esc(p.pdfExcerpt)}”` : 'Sem trecho correspondente no documento.'}</div>` : ''}
   </div>`;
 }
 function previewHtml(p) {
@@ -1824,12 +1834,18 @@ function bindFeed() {
   on('[data-pfix]', (b) => aiFix([P(b.dataset.pfix)]));
   on('[data-pign]', (b) => { P(b.dataset.pign).ignored = true; aiState.sel.delete(b.dataset.pign); persistAI(); renderAssistant(); });
   on('[data-punign]', (b) => { P(b.dataset.punign).ignored = false; persistAI(); renderAssistant(); });
+  on('[data-pmore]', (b) => { const id = b.dataset.pmore; aiState.more.has(id) ? aiState.more.delete(id) : aiState.more.add(id); const p = P(id); if (p?.element) aiHighlight(p.element); renderAssistant(); });
+  on('#rpChoose', () => { aiState.choose = !aiState.choose; if (!aiState.choose) aiState.sel.clear(); renderAssistant(); });
+  // destacar no desenho o elemento do problema (passar o mouse ou tocar no cartão)
+  $$('.rp-prob[data-el]').forEach((el) => { if (!el.dataset.el) return; el.onmouseenter = () => aiHighlight(el.dataset.el); el.onmouseleave = () => aiHighlight(''); });
   on('[data-pexp]', (b) => { aiState.open.has(b.dataset.pexp) ? aiState.open.delete(b.dataset.pexp) : aiState.open.add(b.dataset.pexp); renderAssistant(); });
   on('[data-ppdf]', (b) => { aiState.pdfOpen.has(b.dataset.ppdf) ? aiState.pdfOpen.delete(b.dataset.ppdf) : aiState.pdfOpen.add(b.dataset.ppdf); renderAssistant(); });
   on('[data-ploc]', (b) => { const p = P(b.dataset.ploc); aiSelect(p.element); $('#canvas')?.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); showCanvasOnPhone(); });
   on('[data-batch]', (b) => {
     const vis = r.problems.filter((p) => !p.ignored);
-    const ps = b.dataset.batch === 'crit' ? vis.filter((p) => p.severity === 'critico') : b.dataset.batch === 'safe' ? vis.filter((p) => p.safe) : vis.filter((p) => aiState.sel.has(p.id));
+    const k = b.dataset.batch;
+    const ps = k === 'main' ? vis.filter((p) => p.severity !== 'adaptacao') : k === 'crit' ? vis.filter((p) => p.severity === 'critico') : k === 'safe' ? vis.filter((p) => p.safe) : vis.filter((p) => aiState.sel.has(p.id));
+    aiState.choose = false;
     aiFix(ps);
   });
 }
@@ -1839,6 +1855,11 @@ function aiSay(role, text, extra = {}, mode = aiState.mode) {
   if (list.length > 200) list.splice(0, list.length - 200);
   aiState.scrollEnd = true;
   persistAI();
+}
+/** só destaca o elemento no desenho (não muda o alvo da conversa) */
+function aiHighlight(id) {
+  $$('#diagram [data-ai-hl]').forEach((el) => el.removeAttribute('data-ai-hl'));
+  if (id) $$(`#diagram g.vn[data-id="${CSS.escape(id)}"], #diagram g.node[id^="flowchart-${CSS.escape(id)}-"]`).forEach((el) => el.setAttribute('data-ai-hl', '1'));
 }
 function aiSelect(id) {
   aiState.selected = id || '';
@@ -1871,7 +1892,7 @@ async function aiAnalyze({ previous = null, changes = 0, auto = false } = {}) {
     r.codeHash = hashCode(it.code); r.versionLabel = currentVersion(it);
     const a = aiData(it);
     a.reports.push(r); if (a.reports.length > 12) a.reports.splice(0, a.reports.length - 12);
-    aiState.sel.clear(); aiState.open.clear(); aiState.pdfOpen.clear();
+    aiState.sel.clear(); aiState.open.clear(); aiState.pdfOpen.clear(); aiState.more.clear(); aiState.choose = false;
     const v = versionOf(it); if (v) v.score = r.scores.geral;
     aiSay('bot', '', { kind: 'report', reportId: r.id }, 'gemini');
   } catch (e) { geminiError({ error: 'unavailable', short: 'Não foi possível conectar ao Gemini.', detail: e.message }, () => aiAnalyze({ previous, changes, auto })); }
