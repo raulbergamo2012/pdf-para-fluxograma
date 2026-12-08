@@ -28,7 +28,10 @@ const gemMock = http.createServer((req, res) => {
     const t = j.contents[j.contents.length - 1].parts[0].text;
     const ctx = JSON.parse(/CONTEXTO ATUAL \(JSON\):\n([\s\S]*?)\n\nPEDIDO DO USUÁRIO:/.exec(t)[1]);
     const first = ctx.fluxograma.nodes.find((n) => n.type === 'process' || n.type === 'io');
-    const out = { intent: 'editar', changeKind: 'texto', message: 'Encurtei o primeiro texto.', operations: [{ op: 'update_node', id: first.id, label: 'Registrar pedido' }], warnings: [], requiresConfirmation: true };
+    const fix = [{ op: 'update_node', id: first.id, label: 'Registrar pedido' }];
+    const out = j.generationConfig.responseFormat.text.schema.properties.problems
+      ? { summary: 'Bom, com um texto a melhorar.', scores: { fidelidade: 90, logica: 90, decisoes: 90, visual: 85, textos: 70, regrasTipo: 90 }, problems: first.label === 'Registrar pedido' ? [] : [{ severity: 'melhoria', category: 'textos', element: first.id, title: 'Texto pouco claro', description: 'd', reason: 'r', pdfExcerpt: 'O vendedor registra o pedido no sistema', suggestion: 'Registrar pedido', operations: fix }] }
+      : { intent: 'editar', changeKind: 'texto', message: 'Encurtei o primeiro texto.', operations: fix, warnings: [], requiresConfirmation: true };
     res.end(JSON.stringify({ candidates: [{ content: { role: 'model', parts: [{ text: JSON.stringify(out) }] } }] }));
   });
 });
@@ -128,7 +131,7 @@ const MANDATORY = [
       assert(/Assistente tipo=raias/.test(srv.log()), 'registro do assistente no console');
     });
 
-    await t('Gemini pelo servidor real: status, edit-flow (prévia), diff; chave só no servidor', async () => {
+    await t('Gemini pelo servidor real: status, edit-flow (prévia), diff, análise, correção e reanálise; chave só no servidor', async () => {
       const st = await (await fetch(`http://127.0.0.1:${port}/api/gemini/status`)).json();
       assert(st.configured && st.key === '••••WXYZ' && !JSON.stringify(st).includes('CHAVE-E2E'), 'status mascara a chave: ' + JSON.stringify(st));
       const text = 'Pedido\n1. O vendedor registra o pedido no sistema.\n2. O estoque separa os itens.\n3. A expedição envia a mercadoria.';
@@ -140,7 +143,19 @@ const MANDATORY = [
         const d = await (await fetch(`http://127.0.0.1:${port}/api/flow/diff`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ from: g.code, to: r.previewCode }) })).json();
         assert(d.diff.changed.length === 1, 'diff');
       }
-      const last = gemCalls[gemCalls.length - 1];
+      // revisor: análise → correção (prévia) → reanálise com comparação
+      const g = await post(port, { text, title: 'Pedido', type: 'processo' });
+      const call = async (u, b) => (await fetch(`http://127.0.0.1:${port}${u}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(b) })).json();
+      const an = await call('/api/gemini/analyze', { code: g.code, type: 'processo', text });
+      assert(an.scores && an.classification && an.problems.some((p) => p.title === 'Texto pouco claro' && p.safe), 'análise: ' + JSON.stringify(an).slice(0, 300));
+      const fx = await call('/api/gemini/fix', { code: g.code, type: 'processo', text, problems: an.problems.filter((p) => p.safe) });
+      assert(fx.previewCode && fx.validation.ok && fx.fixed.length, 'correção');
+      const an2 = await call('/api/gemini/analyze', { code: fx.previewCode, type: 'processo', text, previous: an, changes: 1 });
+      assert(an2.comparison && an2.comparison.before === an.scores.geral && an2.comparison.resolved.length, 'reanálise com comparação');
+      assert(/Gemini análise tipo=processo/.test(srv.log()) && /Gemini correção/.test(srv.log()), 'registro da análise e da correção');
+      const gemReviewCalls = gemCalls.filter((c) => c.body.generationConfig.responseFormat.text.schema.properties.problems);
+      assert(gemReviewCalls.length >= 2);
+      const last = [...gemCalls].reverse().find((c) => !c.body.generationConfig.responseFormat.text.schema.properties.problems && c.body.contents.length === 3);
       assert(last.key === 'CHAVE-E2E-0123456789abcdefWXYZ', 'a chave vai do servidor para o Gemini no cabeçalho');
       assert(last.body.contents.length === 3 && last.body.contents[0].role === 'user' && last.body.contents[1].role === 'model', 'histórico da conversa');
       assert(/texto/.test(JSON.stringify(last.body.contents[2])) && last.body.generationConfig.responseFormat.text.schema, 'contexto + saída estruturada');

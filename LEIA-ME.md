@@ -16,6 +16,105 @@ Aplicação local que transforma documentações (PDFs do Confluence, manuais, p
 
 Não há `npm install`: o projeto não tem dependências, e o Mermaid e o pdf.js já estão em `public/vendor`. Tudo funciona sem internet.
 
+## Novidades da versão 4.5.0: Gemini como revisor e copiloto do fluxograma
+
+O painel **✨ Editar com Gemini** agora segue esta ordem:
+1. analisar;
+2. apontar os problemas;
+3. explicar;
+4. sugerir correções;
+5. você escolhe o que corrigir;
+6. prévia;
+7. aplicar com autorização;
+8. analisar de novo;
+9. continuar pelo chat;
+10. refazer só quando necessário.
+
+### Painel mais simples
+- **Cabeçalho:** "Gemini — Assistente do Fluxograma", o tipo atual, a versão atual (clique para abrir as versões),
+  **i** (Informações) e fechar.
+- **Três ações principais:** **✨ Analisar**, **Pedir ajuste** e **Refazer**.
+- **No meio:** o relatório da análise, a conversa e as prévias.
+- **Rodapé fixo:**
+  - o campo de mensagem com **Enviar**;
+  - o menu **Sugestões de ajustes**;
+  - durante uma prévia: **Comparar antes/depois**, **Cancelar** e **Aplicar**.
+- **Em Informações:** o modelo, a conexão, a chave mascarada e o aviso de envio do PDF.
+- **Comandos rápidos locais** (sem IA) e o **Editor manual** continuam disponíveis.
+
+### Análise
+- **Notas de 0 a 100:**
+  - Fidelidade ao documento;
+  - Lógica do processo;
+  - Decisões e caminhos;
+  - Organização visual;
+  - Clareza dos textos;
+  - Regras do tipo selecionado;
+  - Nota geral.
+- **Classificação:** **Aprovado**, **Bom, com ajustes**, **Requer revisão** ou **Problemas críticos**. Nunca "perfeito".
+- **Como as notas são calculadas** (no servidor, não só pela opinião do Gemini):
+  - cada categoria parte de 100 e perde 25 pontos por problema crítico, 6 por melhoria e 10 por adaptação;
+  - com a avaliação do Gemini, a nota é 60% problemas + 40% Gemini;
+  - categoria com problema crítico fica no máximo em 69;
+  - a nota geral é a média ponderada das categorias e fica no máximo em 79 enquanto houver problema crítico;
+  - problemas ignorados não contam.
+- **Problemas por gravidade:** **críticos**, **melhorias recomendadas** e **adaptações** (o que não está comprovado
+  pelo PDF). Cada problema mostra:
+  - o elemento afetado e a descrição;
+  - o motivo;
+  - o trecho do PDF;
+  - a sugestão de correção;
+  - a gravidade.
+- **De onde vêm os problemas:**
+  - **verificações automáticas** do app, que sempre rodam: estrutura, decisões, textos longos, etapas do PDF ausentes,
+    elementos sem apoio no documento e os critérios do tipo;
+  - o **Gemini**, que confere, complementa e explica.
+- **O trecho do PDF é conferido:** se o Gemini citar algo que não existe no documento, o app troca pelo trecho real
+  mais parecido.
+- **O Gemini não pode exigir raias** em tipos sem raias.
+
+### Corrigir
+- **Em cada problema:** **Corrigir**, **Ignorar**, **Explicar**, **Localizar no fluxo** e **Localizar no PDF**.
+- **Em lote:** **Corrigir problemas críticos**, **Corrigir selecionados** e **Corrigir todos os ajustes seguros**.
+  Ajustes seguros são só correções de texto ou de visual, já ensaiadas.
+- **Correção conferida antes:** toda correção sugerida é **ensaiada** numa cópia e passa pelos validadores antes de
+  aparecer como pronta. Quando falta a correção, ou a combinação não passa, o app pede ao Gemini e valida de novo.
+- **Proposta inválida** não pode ser aplicada.
+- **Prévia:**
+  - o resultado atual e o proposto (Comparar antes/depois);
+  - os elementos e as conexões alteradas;
+  - os possíveis impactos;
+  - as adaptações.
+- **Mudanças de lógica** nunca são aplicadas sem a sua confirmação.
+
+### Depois de aplicar
+- **Nova análise automática**, por exemplo: *Nota anterior: 79 → Nova nota: 91*.
+- **Comparação:** problemas resolvidos, restantes e novos, e o número de alterações.
+- **Cada versão registra** os problemas que corrigiu e a nota.
+- **Na lista de versões:** comparar, restaurar, desfazer, refazer, renomear e continuar a conversa de qualquer versão.
+
+### Refazer (secundário)
+- **Quando é recomendado:** com muitos problemas críticos ou nota muito baixa.
+- **Antes de refazer, o painel confirma:** *"O fluxograma será reconstruído com base no documento. A versão atual será
+  preservada. Deseja continuar?"*.
+- **Depois:** mostra a prévia e aguarda a confirmação.
+
+### Erros
+- **Mensagem curta:** *"Não foi possível conectar ao Gemini."*, com **Tentar novamente** e **Ver detalhes** (recolhido).
+- **Erros antigos** não ficam misturados com os resultados novos.
+
+### Para desenvolvedores
+- **Rotas:** `POST /api/gemini/analyze` (relatório; com `previous`, vem a comparação) e `POST /api/gemini/fix`
+  (prévia da correção dos problemas escolhidos).
+- **Código:** `lib/review.js` (verificações automáticas, esquema da análise, notas, classificação, ensaio das correções,
+  comparação).
+- **Testes:** `tests/revisor.js` usa o Gemini simulado nos três tipos e cobre:
+  - análise, notas, problema crítico, melhoria e adaptação;
+  - correção individual e em lote, cancelamento e aplicação;
+  - reanálise e comparação de notas;
+  - chat livre, refazer;
+  - falha de conexão, resposta inválida e preservação do original.
+
 ## Novidades da versão 4.4.0: ✨ Editar com Gemini (conversa real com IA)
 
 O "Ajustar com IA" foi substituído por uma conversa de verdade com o **Gemini** (Google), feita pelo servidor local.

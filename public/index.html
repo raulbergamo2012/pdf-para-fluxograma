@@ -210,8 +210,8 @@
           <div class="visual-wrap">
             <div id="canvas" class="canvas"><div id="diagram" class="diagram"></div></div>
             <div id="aiPreviewBar" class="ai-preview-bar" hidden>
-              <b>Prévia: depois da alteração</b><span>ainda não aplicada</span>
-              <button type="button" id="aiPvToggle">Ver antes</button>
+              <b>Proposto (ainda não aplicado)</b><span></span>
+              <button type="button" id="aiPvToggle">Ver atual</button>
               <button type="button" id="aiPvCancel">Cancelar</button>
               <button type="button" class="primary" id="aiPvApply">Aplicar</button>
             </div>
@@ -241,37 +241,44 @@
   <!-- ================= Assistente de Fluxograma (painel lateral; folha inferior no celular) ================= -->
   <aside id="aiPanel" class="ai-panel" hidden aria-label="Gemini — Assistente do Fluxograma">
     <header class="ai-head">
-      <div class="ai-title"><b>Gemini — Assistente do Fluxograma</b><small id="aiMeta"></small></div>
+      <div class="ai-title"><b id="aiTitle">Gemini — Assistente do Fluxograma</b>
+        <div class="ai-sub"><span class="type-tag" id="aiType"></span><button type="button" class="ai-verbtn" id="aiVerBtn" title="Versões: comparar, restaurar, desfazer">Original ▾</button><button type="button" class="link" id="aiSwitch" hidden></button></div></div>
+      <button type="button" class="icon-btn ai-info-btn" id="aiInfoBtn" title="Informações" aria-label="Informações">i</button>
       <button type="button" class="icon-btn" id="aiClose" title="Fechar" aria-label="Fechar"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
     </header>
-    <nav class="ai-tabs" id="aiTabs">
-      <button type="button" data-tab="gemini">✨ Gemini</button>
-      <button type="button" data-tab="local">⚡ Comandos rápidos locais</button>
-      <button type="button" data-tab="versions">Versões (<span id="aiVerCount">1</span>)</button>
-    </nav>
-    <div id="aiEngine" class="ai-engine"></div>
-    <form id="gemSetup" class="gem-setup" hidden>
-      <p id="gemSetupMsg"><b>Gemini ainda não configurado.</b> Configure sua chave para conversar e modificar o fluxograma.</p>
-      <ol>
-        <li>Crie uma chave gratuita em <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">aistudio.google.com/apikey</a>.</li>
-        <li>Cole aqui: ela é gravada só no servidor local (arquivo <code>.env</code> da pasta do app, fora do GitHub). Nunca fica na página nem no navegador.</li>
-      </ol>
-      <div class="gem-row"><input id="gemKey" type="password" autocomplete="off" placeholder="Chave da Gemini API" aria-label="Chave da Gemini API"><button type="submit" class="btn-primary sm" id="gemSave">Salvar no servidor local</button></div>
-      <p class="muted">Ou defina a variável de ambiente <code>GEMINI_API_KEY</code> antes de abrir o INICIAR.bat. <button type="button" class="link" id="gemCheck">Testar conexão</button></p>
-    </form>
-    <div id="aiMsgs" class="ai-msgs" aria-live="polite"></div>
-    <div id="aiVersionList" class="ai-versions" hidden></div>
-    <div id="aiChips" class="ai-chips"></div>
-    <div id="aiSelected" class="ai-selected" hidden></div>
-    <form id="aiForm" class="ai-form">
-      <textarea id="aiInput" rows="2"></textarea>
-      <button type="submit" class="btn-primary" id="aiSend" title="Enviar (Enter)">Enviar</button>
-    </form>
-    <footer class="ai-foot">
-      <button type="button" id="aiUndo">↶ Desfazer</button>
-      <button type="button" id="aiRedo">↷ Refazer</button>
-      <button type="button" id="aiRestore">⟲ Restaurar original</button>
-      <button type="button" id="aiClear">Limpar conversa</button>
+    <div class="ai-actions" id="aiActions">
+      <button type="button" id="aiAnalyze" class="pri">✨ Analisar</button>
+      <button type="button" id="aiAsk">Pedir ajuste</button>
+      <button type="button" id="aiRedoAll" title="Reconstruir o fluxograma a partir do documento (a versão atual é preservada)">Refazer</button>
+    </div>
+    <div class="ai-body">
+      <form id="gemSetup" class="gem-setup" hidden>
+        <p id="gemSetupMsg"><b>Gemini ainda não configurado.</b> Configure sua chave para conversar e modificar o fluxograma.</p>
+        <ol>
+          <li>Crie uma chave gratuita em <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">aistudio.google.com/apikey</a>.</li>
+          <li>Cole aqui: ela é gravada só no servidor local (arquivo <code>.env</code> da pasta do app, fora do GitHub).</li>
+        </ol>
+        <div class="gem-row"><input id="gemKey" type="password" autocomplete="off" placeholder="Chave da Gemini API" aria-label="Chave da Gemini API"><button type="submit" class="btn-primary sm" id="gemSave">Salvar no servidor local</button></div>
+        <p class="muted"><button type="button" class="link" id="gemCheck">Testar conexão</button> · <button type="button" class="link" id="gemCancel">Voltar</button></p>
+      </form>
+      <div id="aiInfo" class="ai-overlay" hidden></div>
+      <div id="aiVersionList" class="ai-overlay" hidden></div>
+      <div id="aiMsgs" class="ai-msgs" aria-live="polite"></div>
+    </div>
+    <footer class="ai-foot" id="aiFoot">
+      <div class="ai-pvbar" id="aiPvBar" hidden>
+        <button type="button" id="aiPvCompare2">Comparar: ver antes</button>
+        <button type="button" id="aiPvCancel2">Cancelar</button>
+        <button type="button" class="pri" id="aiPvApply2">Aplicar</button>
+      </div>
+      <div id="aiFootMain">
+        <div id="aiSelected" class="ai-selected" hidden></div>
+        <div class="ai-sug" id="aiSugWrap"><button type="button" class="link" id="aiSugBtn">Sugestões de ajustes ▾</button><div class="ai-sug-menu" id="aiSugMenu" hidden></div></div>
+        <form id="aiForm" class="ai-form">
+          <textarea id="aiInput" rows="2"></textarea>
+          <button type="submit" class="btn-primary" id="aiSend" title="Enviar (Enter)">Enviar</button>
+        </form>
+      </div>
     </footer>
   </aside>
 

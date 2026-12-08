@@ -19,7 +19,7 @@ const { exec } = require('child_process');
  * IGUAL ao anterior (a tela era nova, o motor era o antigo). Cada resposta informa a versão, o esquema, a impressão
  * digital do motor e o prompt usados.
  */
-let detectStatus, probeOllama, generateWithAI, repairWithAI, chatWithAI, assistant, gemini, sanitizeMermaid, stripMeta, removedSummary,
+let detectStatus, probeOllama, generateWithAI, repairWithAI, chatWithAI, assistant, gemini, review, sanitizeMermaid, stripMeta, removedSummary,
   heuristicMermaid, TYPES, mergeAlternativeSteps, fixLanes, chooseType, finalize, summary, buildSystemPrompt, V;
 let ENGINE = { stamp: '', build: '', loadedAt: 0, reloads: -1 };
 // GEMINI_API_KEY (e outras) podem vir do arquivo .env da pasta do app — o git ignora esse arquivo
@@ -33,6 +33,7 @@ function refreshEngine() {
   ({ detectStatus, probeOllama, generateWithAI, repairWithAI, chatWithAI } = require('./lib/ai'));
   assistant = require('./lib/assistant');
   gemini = require('./lib/gemini');
+  review = require('./lib/review');
   ({ sanitizeMermaid } = require('./lib/sanitize'));
   ({ stripMeta, removedSummary } = require('./lib/docclean'));
   ({ heuristicMermaid, TYPES } = require('./lib/heuristic'));
@@ -363,9 +364,32 @@ async function apiGeminiEdit(body) {
     selected: body.selected ? String(body.selected) : '', history: Array.isArray(body.history) ? body.history.slice(-20) : [],
     versions: Array.isArray(body.versions) ? body.versions.slice(-20) : [], adaptations: Array.isArray(body.adaptations) ? body.adaptations.slice(-30) : [],
     versionLabel: String(body.versionLabel || ''), content: Array.isArray(body.content) ? body.content : undefined,
+    report: body.report && typeof body.report === 'object' ? body.report : null,
   }, gemini);
   console.log(`  ▸ Gemini tipo=${out.type} · modelo=${out.model || gemini.config().model} · ${out.error ? 'ERRO ' + out.error : out.action ? 'ação ' + out.action : out.incompatibleRequest ? 'incompatível' : out.info ? 'resposta' : 'operações=' + (out.applied || []).length + (out.validation && !out.validation.ok ? ' · validação recusou' : '')} · ${Date.now() - t0} ms`);
   return out;
+}
+
+/** Revisor: análise com notas e problemas (nada é alterado) */
+async function apiGeminiAnalyze(body) {
+  const t0 = Date.now();
+  const r = await review.analyze({
+    code: String(body.code || ''), type: body.type, text: String(body.text || '').slice(0, 400000), title: String(body.title || '').slice(0, 200),
+    previous: body.previous && typeof body.previous === 'object' ? body.previous : null, changes: +body.changes || 0, versionLabel: String(body.versionLabel || ''),
+    ignoredKeys: Array.isArray(body.ignoredKeys) ? body.ignoredKeys.map(String).slice(0, 200) : [],
+  }, gemini);
+  console.log(`  ▸ Gemini análise tipo=${r.type} · ${r.error ? 'ERRO ' + r.error : `nota ${r.scores.geral} (${r.classification}) · ${r.counts.critico} crítico(s), ${r.counts.melhoria} melhoria(s), ${r.counts.adaptacao} adaptação(ões)`} · ${Date.now() - t0} ms`);
+  return r;
+}
+/** Revisor: prévia da correção dos problemas escolhidos (nada é aplicado no servidor) */
+async function apiGeminiFix(body) {
+  const r = await review.fixProblems({
+    code: String(body.code || ''), type: body.type, text: String(body.text || '').slice(0, 400000), title: String(body.title || '').slice(0, 200),
+    problems: Array.isArray(body.problems) ? body.problems.slice(0, 60) : [], history: Array.isArray(body.history) ? body.history.slice(-20) : [],
+    versions: Array.isArray(body.versions) ? body.versions.slice(-20) : [], versionLabel: String(body.versionLabel || ''),
+  }, gemini);
+  console.log(`  ▸ Gemini correção tipo=${r.type} · ${(r.fixed || []).length} problema(s) · via ${r.via || '-'}${r.error ? ' · ERRO ' + r.error : ''}${r.validation && !r.validation.ok ? ' · validação recusou' : ''}`);
+  return r;
 }
 
 /** grava a chave do Gemini no .env da pasta do app (nunca a devolve para a página) */
@@ -438,6 +462,8 @@ const ROUTES = {
   'GET /api/gemini/status': async (_b, req) => gemini.status(new URL(req.url, 'http://x').searchParams.get('check') === '1'),
   'POST /api/gemini/edit-flow': apiGeminiEdit,
   'POST /api/gemini/key': apiGeminiKey,
+  'POST /api/gemini/analyze': apiGeminiAnalyze,
+  'POST /api/gemini/fix': apiGeminiFix,
   'POST /api/flow/diff': async (b) => ({ diff: assistant.diff(fromMermaidLib(String(b.from || '')), fromMermaidLib(String(b.to || ''))) }),
   'POST /api/fetch-url': apiFetchUrl,
   'GET /api/vendor': async () => Object.fromEntries(VENDOR_FILES.map((f) => [f.name, fs.existsSync(path.join(VENDOR, f.name))])),
