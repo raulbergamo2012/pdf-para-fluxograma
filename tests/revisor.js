@@ -60,6 +60,7 @@ async function test(name, fn) { try { await fn(); passed++; console.log('  ✓ '
   await new Promise((r) => mock.listen(0, '127.0.0.1', r));
   process.env.GEMINI_BASE_URL = `http://127.0.0.1:${mock.address().port}/v1beta`;
   process.env.GEMINI_API_KEY = 'CHAVE-DE-TESTE-REVISOR-0000';
+  process.env.GEMINI_RETRY_MS = '50';
   delete process.env.GEMINI_MODEL;
   const G = require('../lib/gemini');
 

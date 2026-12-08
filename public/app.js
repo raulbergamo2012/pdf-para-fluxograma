@@ -1746,6 +1746,7 @@ function aiMsgHtml(m) {
 }
 function errorHtml(e) {
   return `<div class="ai-error"><b>${esc(e.short || 'Não foi possível conectar ao Gemini.')}</b>
+    ${e.code === 'timeout' ? '<p class="ai-err-tip">Documentos grandes levam mais tempo. Tente de novo; se continuar, feche e abra o INICIAR.bat.</p>' : ''}
     <div class="ai-err-act"><button type="button" id="aiRetry">Tentar novamente</button>${e.code === 'no_key' || e.code === 'bad_key' ? '<button type="button" id="aiErrKey">Configurar chave</button>' : ''}</div>
     ${e.detail ? `<details><summary>Ver detalhes</summary><p>${esc(e.detail)}</p></details>` : ''}</div>`;
 }
@@ -1859,7 +1860,7 @@ async function aiAnalyze({ previous = null, changes = 0, auto = false } = {}) {
   if (state.aiPreview && !auto) await aiCancel(true);
   aiState.error = null; aiState.overlay = ''; aiState.mode = 'gemini';
   if (!auto) aiSay('user', 'Analisar o fluxograma.', {}, 'gemini');
-  aiBusyMsg(auto ? 'Analisando novamente o resultado corrigido…' : 'O Gemini está analisando o fluxograma…');
+  aiBusyMsg(auto ? 'Analisando novamente o resultado corrigido… (pode levar 1 ou 2 minutos)' : 'O Gemini está analisando o fluxograma… (pode levar 1 ou 2 minutos)');
   const prev = previous || (reportIsCurrent(lastReport()) ? null : null);
   try {
     const ignoredKeys = aiData(it).reports.flatMap((r) => r.problems.filter((p) => p.ignored).map((p) => p.key));

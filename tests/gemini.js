@@ -48,6 +48,9 @@ const mock = http.createServer((req, res) => {
     const key = req.headers['x-goog-api-key'];
     if (failMode === 'bad_key' || key === 'CHAVE-INVALIDA-0000000000000') return send(400, { error: { code: 400, message: 'API key not valid. Please pass a valid API key.', status: 'INVALID_ARGUMENT', details: [{ reason: 'API_KEY_INVALID' }] } });
     if (failMode === 'unavailable') return send(503, { error: { code: 503, message: 'The model is overloaded.', status: 'UNAVAILABLE' } });
+    if (failMode === 'once503') { failMode = ''; return send(503, { error: { code: 503, message: 'The model is overloaded.', status: 'UNAVAILABLE' } }); }
+    if (failMode === 'slow') return setTimeout(() => { try { send(200, { candidates: [] }); } catch { /* cliente já desistiu */ } }, 1500);
+    if (failMode === 'nothinking' && req.method === 'POST' && /thinkingConfig/.test(body)) return send(400, { error: { code: 400, message: 'Invalid JSON payload received. Unknown name "thinkingConfig" at \'generation_config\': Cannot find field.', status: 'INVALID_ARGUMENT' } });
     if (failMode === 'quota') return send(429, { error: { code: 429, message: 'Quota exceeded', status: 'RESOURCE_EXHAUSTED' } });
     if (req.method === 'GET') return send(200, { name: 'models/x' });
     const j = JSON.parse(body || '{}');
@@ -56,7 +59,7 @@ const mock = http.createServer((req, res) => {
     const withCtx = [...j.contents].reverse().find((c) => c.role === 'user' && c.parts[0].text.includes('CONTEXTO ATUAL (JSON):')).parts[0].text;
     const ctx = JSON.parse(/CONTEXTO ATUAL \(JSON\):\n([\s\S]*?)\n\nPEDIDO DO USUÁRIO:/.exec(withCtx)?.[1] || 'null');
     const pedido = (/PEDIDO DO USUÁRIO: ([\s\S]*)$/.exec(withCtx) || [])[1] || withCtx;
-    calls.push({ ctx, pedido, contents: j.contents, system: j.systemInstruction.parts[0].text });
+    calls.push({ ctx, pedido, contents: j.contents, system: j.systemInstruction.parts[0].text, thinking: j.generationConfig.thinkingConfig });
     const out = failMode === 'garbage' ? { resposta: 'não sei o formato' } : reply(ctx, pedido, j.contents);
     send(200, { candidates: [{ content: { role: 'model', parts: [{ text: typeof out === 'string' ? out : JSON.stringify(out) }] }, finishReason: 'STOP' }] });
   });
@@ -84,6 +87,7 @@ function sound(r, type) {
   await new Promise((r) => mock.listen(0, '127.0.0.1', r));
   process.env.GEMINI_BASE_URL = `http://127.0.0.1:${mock.address().port}/v1beta`;
   process.env.GEMINI_API_KEY = 'CHAVE-DE-TESTE-1234567890abcdef';
+  process.env.GEMINI_RETRY_MS = '50';
   delete process.env.GEMINI_MODEL;
   const G = require('../lib/gemini');
   const ask = (code, type, text, request, extra = {}) => A.geminiEdit({ code, type, text, request, title: 'Documento', ...extra }, G);
@@ -277,6 +281,31 @@ function sound(r, type) {
     const r2 = await ask(code, 'raias', text, 'Reduza os textos.');
     process.env.GEMINI_BASE_URL = keep;
     assert(r2.error === 'unavailable');
+  });
+  await test('raciocínio baixo (thinkingLevel low) para responder mais rápido', async () => {
+    reply = () => ({ intent: 'informar', message: 'ok', operations: [], warnings: [], requiresConfirmation: false });
+    await ask(code, 'raias', text, 'Oi');
+    assert.deepStrictEqual(calls[calls.length - 1].thinking, { thinkingLevel: 'low' });
+  });
+  await test('modelo que não aceita thinkingConfig: repete sem o campo', async () => {
+    failMode = 'nothinking';
+    const r = await ask(code, 'raias', text, 'Oi');
+    failMode = '';
+    assert(!r.error && r.info, JSON.stringify(r).slice(0, 200));
+    assert.strictEqual(calls[calls.length - 1].thinking, undefined);
+  });
+  await test('sobrecarga momentânea (503 uma vez): nova tentativa automática', async () => {
+    process.env.GEMINI_RETRY_MS = '50';
+    failMode = 'once503';
+    const r = await ask(code, 'raias', text, 'Oi');
+    assert(!r.error && r.info, 'a segunda tentativa funcionou');
+  });
+  await test('demora demais: erro "timeout" com mensagem própria (não "sem conexão")', async () => {
+    process.env.GEMINI_TIMEOUT_MS = '300';
+    failMode = 'slow';
+    const r = await ask(code, 'raias', text, 'Reduza os textos.');
+    failMode = ''; delete process.env.GEMINI_TIMEOUT_MS;
+    assert(r.error === 'timeout' && r.short === 'O Gemini demorou demais para responder.' && /demorou demais/.test(r.message) && /0 s/.test(r.detail), JSON.stringify(r).slice(0, 300));
   });
   await test('limite de uso (429)', async () => {
     failMode = 'quota';

@@ -16,6 +16,20 @@ Aplicação local que transforma documentações (PDFs do Confluence, manuais, p
 
 Não há `npm install`: o projeto não tem dependências, e o Mermaid e o pdf.js já estão em `public/vendor`. Tudo funciona sem internet.
 
+## Novidades da versão 4.5.1: análise do Gemini sem "tempo esgotado"
+
+- **Causa:** a análise mandava o PDF e pedia uma resposta grande. O Gemini levava mais de 90 segundos, o app desistia e
+  mostrava "Não foi possível conectar ao Gemini".
+- **Raciocínio baixo:** o app agora pede ao Gemini raciocínio **baixo** (`thinkingLevel: low`), o que deixa a resposta
+  bem mais rápida. Se o modelo não aceitar esse campo, o app repete o pedido sem ele.
+- **Espera maior:** até **4 minutos**.
+- **Sobrecarga:** quando o Gemini responde "sobrecarregado" (503), o app tenta de novo sozinho uma vez.
+- **Mensagem certa:** se ainda demorar demais, o painel diz **"O Gemini demorou demais para responder."**, e não mais
+  "não foi possível conectar".
+- **Ajustes opcionais** (no `.env`):
+  - `GEMINI_TIMEOUT_MS`: tempo de espera em milissegundos;
+  - `GEMINI_THINKING`: `low`, `medium`, `high` ou `off`.
+
 ## Novidades da versão 4.5.0: Gemini como revisor e copiloto do fluxograma
 
 O painel **✨ Editar com Gemini** agora segue esta ordem:
