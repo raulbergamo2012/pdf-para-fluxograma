@@ -29,7 +29,7 @@ const gemMock = http.createServer((req, res) => {
     const ctx = JSON.parse(/CONTEXTO ATUAL \(JSON\):\n([\s\S]*?)\n\nPEDIDO DO USUÁRIO:/.exec(t)[1]);
     const first = ctx.fluxograma.nodes.find((n) => n.type === 'process' || n.type === 'io');
     const fix = [{ op: 'update_node', id: first.id, label: 'Registrar pedido' }];
-    const out = j.generationConfig.responseFormat.text.schema.properties.problems
+    const out = (j.systemInstruction.parts[0].text.includes('atuando como REVISOR'))
       ? { summary: 'Bom, com um texto a melhorar.', scores: { fidelidade: 90, logica: 90, decisoes: 90, visual: 85, textos: 70, regrasTipo: 90 }, problems: first.label === 'Registrar pedido' ? [] : [{ severity: 'melhoria', category: 'textos', element: first.id, title: 'Texto pouco claro', description: 'd', reason: 'r', pdfExcerpt: 'O vendedor registra o pedido no sistema', suggestion: 'Registrar pedido', operations: fix }] }
       : { intent: 'editar', changeKind: 'texto', message: 'Encurtei o primeiro texto.', operations: fix, warnings: [], requiresConfirmation: true };
     res.end(JSON.stringify({ candidates: [{ content: { role: 'model', parts: [{ text: JSON.stringify(out) }] } }] }));
@@ -153,12 +153,12 @@ const MANDATORY = [
       const an2 = await call('/api/gemini/analyze', { code: fx.previewCode, type: 'processo', text, previous: an, changes: 1 });
       assert(an2.comparison && an2.comparison.before === an.scores.geral && an2.comparison.resolved.length, 'reanálise com comparação');
       assert(/Gemini análise tipo=processo/.test(srv.log()) && /Gemini correção/.test(srv.log()), 'registro da análise e da correção');
-      const gemReviewCalls = gemCalls.filter((c) => c.body.generationConfig.responseFormat.text.schema.properties.problems);
+      const gemReviewCalls = gemCalls.filter((c) => c.body.systemInstruction.parts[0].text.includes('atuando como REVISOR'));
       assert(gemReviewCalls.length >= 2);
-      const last = [...gemCalls].reverse().find((c) => !c.body.generationConfig.responseFormat.text.schema.properties.problems && c.body.contents.length === 3);
+      const last = [...gemCalls].reverse().find((c) => !c.body.systemInstruction.parts[0].text.includes('atuando como REVISOR') && c.body.contents.length === 3);
       assert(last.key === 'CHAVE-E2E-0123456789abcdefWXYZ', 'a chave vai do servidor para o Gemini no cabeçalho');
       assert(last.body.contents.length === 3 && last.body.contents[0].role === 'user' && last.body.contents[1].role === 'model', 'histórico da conversa');
-      assert(/texto/.test(JSON.stringify(last.body.contents[2])) && last.body.generationConfig.responseFormat.text.schema, 'contexto + saída estruturada');
+      assert(/texto/.test(JSON.stringify(last.body.contents[2])) && /FORMATO DA RESPOSTA[\s\S]*"intent"/.test(last.body.systemInstruction.parts[0].text), 'contexto + esquema da resposta');
       const html = await (await fetch(`http://127.0.0.1:${port}/`)).text();
       assert(/Editar com Gemini/.test(html) && /Comandos rápidos locais/.test(html) && /Editor manual/.test(html), 'três opções com nomes claros');
       assert(!/CHAVE-E2E/.test(html) && !/CHAVE-E2E/.test(await (await fetch(`http://127.0.0.1:${port}/app.js`)).text()), 'a chave nunca vai para a página');

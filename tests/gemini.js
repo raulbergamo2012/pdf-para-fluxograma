@@ -39,6 +39,7 @@ const typeOf = (code) => (/^%%\s*tipo:\s*(\w+)/m.exec(code) || [])[1];
 // ------------------------------------------------------------------ Gemini simulado (HTTP, mesmo formato da API)
 let reply = () => ({ intent: 'informar', message: 'ok', operations: [], warnings: [], requiresConfirmation: false });
 const calls = [];
+const structuredSeen = [];
 let failMode = '';   // '', 'bad_key', 'unavailable', 'garbage', 'quota'
 const mock = http.createServer((req, res) => {
   let body = '';
@@ -54,7 +55,9 @@ const mock = http.createServer((req, res) => {
     if (failMode === 'quota') return send(429, { error: { code: 429, message: 'Quota exceeded', status: 'RESOURCE_EXHAUSTED' } });
     if (req.method === 'GET') return send(200, { name: 'models/x' });
     const j = JSON.parse(body || '{}');
-    assert(j.generationConfig?.responseFormat?.text?.schema, 'pede saída estruturada com esquema');
+    if (process.env.GEMINI_STRUCTURED === 'on') assert(j.generationConfig?.responseFormat?.text?.schema, 'modo estruturado: esquema na API');
+    else assert(!j.generationConfig?.responseFormat && /FORMATO DA RESPOSTA[\s\S]*"required"/.test(j.systemInstruction.parts[0].text), 'modo texto: esquema nas instruções');
+    structuredSeen.push(!!j.generationConfig?.responseFormat);
     // o contexto vai na mensagem do pedido; nas rodadas de correção a última mensagem é a explicação do erro
     const withCtx = [...j.contents].reverse().find((c) => c.role === 'user' && c.parts[0].text.includes('CONTEXTO ATUAL (JSON):')).parts[0].text;
     const ctx = JSON.parse(/CONTEXTO ATUAL \(JSON\):\n([\s\S]*?)\n\nPEDIDO DO USUÁRIO:/.exec(withCtx)?.[1] || 'null');
@@ -281,6 +284,21 @@ function sound(r, type) {
     const r2 = await ask(code, 'raias', text, 'Reduza os textos.');
     process.env.GEMINI_BASE_URL = keep;
     assert(r2.error === 'unavailable');
+  });
+  await test('padrão: JSON pedido por texto (sem saída estruturada da API), resposta com texto em volta é aceita', async () => {
+    reply = () => 'Claro! Aqui está:\n```json\n' + JSON.stringify({ intent: 'informar', message: 'Tudo certo.', operations: [], warnings: [], requiresConfirmation: false }) + '\n```';
+    const n = structuredSeen.length;
+    const r = await ask(code, 'raias', text, 'Oi');
+    assert(!r.error && r.info && r.message === 'Tudo certo.', JSON.stringify(r).slice(0, 200));
+    assert.strictEqual(structuredSeen[n], false);
+  });
+  await test('GEMINI_STRUCTURED=on usa a saída estruturada da API', async () => {
+    process.env.GEMINI_STRUCTURED = 'on';
+    reply = () => ({ intent: 'informar', message: 'ok', operations: [], warnings: [], requiresConfirmation: false });
+    const n = structuredSeen.length;
+    const r = await ask(code, 'raias', text, 'Oi');
+    delete process.env.GEMINI_STRUCTURED;
+    assert(!r.error && structuredSeen[n] === true);
   });
   await test('raciocínio baixo (thinkingLevel low) para responder mais rápido', async () => {
     reply = () => ({ intent: 'informar', message: 'ok', operations: [], warnings: [], requiresConfirmation: false });

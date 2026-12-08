@@ -16,6 +16,16 @@ Aplicação local que transforma documentações (PDFs do Confluence, manuais, p
 
 Não há `npm install`: o projeto não tem dependências, e o Mermaid e o pdf.js já estão em `public/vendor`. Tudo funciona sem internet.
 
+## Novidades da versão 4.5.2: Gemini responde (sem ficar minutos esperando)
+
+- **Sintoma:** mesmo esperando 4 minutos, a análise não voltava. Já o "Refazer", que manda o mesmo PDF, respondia em
+  cerca de 1 minuto.
+- **Causa provável:** a diferença entre os dois é a **saída estruturada da API** (`responseFormat` com o esquema), que
+  com o esquema grande do revisor ficava travada.
+- **Correção:** agora a análise e o chat pedem o JSON **pelas instruções**, como o "Refazer". O app continua conferindo
+  o formato no servidor: se vier errado, pede de novo e não aplica nada fora do esquema.
+- **A saída estruturada da API ainda pode ser ligada** com `GEMINI_STRUCTURED=on` no `.env`.
+
 ## Novidades da versão 4.5.1: análise do Gemini sem "tempo esgotado"
 
 - **Causa:** a análise mandava o PDF e pedia uma resposta grande. O Gemini levava mais de 90 segundos, o app desistia e

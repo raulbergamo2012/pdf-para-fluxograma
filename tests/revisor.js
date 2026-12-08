@@ -42,7 +42,7 @@ const mock = http.createServer((req, res) => {
     const send = (st, o) => { res.writeHead(st, { 'content-type': 'application/json' }); res.end(JSON.stringify(o)); };
     if (failMode === 'unavailable') return send(503, { error: { code: 503, message: 'The model is overloaded.', status: 'UNAVAILABLE' } });
     const j = JSON.parse(b || '{}');
-    const isReview = !!j.generationConfig.responseFormat.text.schema.properties.problems;
+    const isReview = j.systemInstruction.parts[0].text.includes('atuando como REVISOR');
     const t = [...j.contents].reverse().find((c) => c.role === 'user' && c.parts[0].text.includes('CONTEXTO ATUAL')).parts[0].text;
     const ctx = JSON.parse(/CONTEXTO ATUAL \(JSON\):\n([\s\S]*?)\n\nPEDIDO DO USUÁRIO:/.exec(t)[1]);
     const ped = /PEDIDO DO USUÁRIO: ([\s\S]*)$/.exec(t)[1];
