@@ -853,3 +853,27 @@ body.ai-open #diagram g.vn, body.ai-open #diagram g.node { cursor: pointer; }
 .ai-foot-an .rp-main { height: 42px; border: 0; border-radius: 10px; background: #5b3fa8; color: #fff; font-weight: 700; font-size: 14px; }
 .ai-foot-an .rp-main:disabled { opacity: .6; }
 .ai-foot-an .ai-editor-btn { height: 38px; border-radius: 10px; border: 1px solid var(--border-strong); background: var(--surface); }
+
+/* v4.8.0 — análise em conversa, com onde / o que escrever / passo a passo */
+.rp-msg { background: #f5f1fd; border-radius: 12px 12px 12px 4px; padding: 10px 12px; }
+.rp-msg-who { font-size: 11.5px; font-weight: 700; color: #5b3fa8; }
+.rp-msg p { margin: 4px 0 0; font-size: 13.5px; line-height: 1.55; color: var(--text); }
+.rp-checks { display: flex; flex-direction: column; gap: 6px; }
+.rp-check { display: flex; gap: 8px; align-items: flex-start; font-size: 12.5px; }
+.rp-check .ti { font-size: 17px; margin-top: 1px; }
+.rp-check.ok .ti { color: #1b7a43; } .rp-check.part .ti { color: #c98a12; } .rp-check.todo .ti { color: #8a8f98; }
+.rp-check span { font-size: 11px; font-weight: 600; border-radius: 999px; padding: 1px 7px; margin-left: 4px; }
+.rp-check.ok span { background: #e7f6ec; color: #1b7a43; } .rp-check.part span { background: #fff3d6; color: #8a5a00; } .rp-check.todo span { background: var(--surface-2); color: var(--text-2); }
+.rp-check p { margin: 2px 0 0; color: var(--text-2); }
+.rp-num { width: 20px; height: 20px; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; font-size: 11.5px; font-weight: 700; color: #fff; flex: none; }
+.rp-prob.crit .rp-num { background: #d4483e; } .rp-prob.imp .rp-num { background: #3a8bb5; } .rp-prob.adp .rp-num { background: #c98a12; }
+.rp-p-why { margin: 6px 0 0 26px; font-size: 13px; line-height: 1.5; color: var(--text); }
+.rp-row { display: flex; gap: 6px; margin: 6px 0 0 26px; font-size: 12.5px; line-height: 1.45; }
+.rp-row .ti { font-size: 15px; color: #5b3fa8; margin-top: 1px; }
+.rp-write { background: #f5f1fd; color: #3c2a7a; border-radius: 6px; padding: 1px 6px; font-weight: 600; }
+.rp-row .link { border: 0; background: none; padding: 0; color: #5b3fa8; font-size: 12px; cursor: pointer; text-decoration: underline; }
+.rp-steps { margin: 8px 0 0 26px; padding: 8px 10px; border-radius: 8px; background: var(--surface-2); font-size: 12.5px; line-height: 1.5; }
+.rp-steps ol { margin: 4px 0 0; padding-left: 18px; } .rp-steps li { margin: 2px 0; }
+.rp-p-act { margin-left: 26px; flex-wrap: wrap; }
+.rp-p-more, .rp-p-pdf { margin-left: 26px; }
+.rp-next { font-size: 12.5px; line-height: 1.5; background: #f5f1fd; border-radius: 10px; padding: 8px 10px; color: var(--text-2); }

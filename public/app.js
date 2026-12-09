@@ -1675,7 +1675,7 @@ function renderAssistant() {
   if (aiState.overlay === 'info') renderInfo();
   if (!aiState.overlay && !needKey) renderFeed();
   const r = lastReport();
-  $('#aiAnalyze').textContent = aiState.busy ? 'Analisando…' : r ? '✨ Analisar novamente' : '✨ Analisar com Gemini';
+  $('#aiAnalyze').textContent = aiState.busy ? 'Analisando…' : r ? (reportIsCurrent(r) ? '✨ Analisar novamente' : '✨ Já corrigi: analisar novamente') : '✨ Analisar com Gemini';
   $('#aiAnalyze').disabled = !!aiState.busy;
 }
 function renderFeed() {
@@ -1721,18 +1721,23 @@ function reportSentence(r, pending) {
   const rest = n ? `${n} ${n > 1 ? 'pontos' : 'ponto'} para melhorar${opt}.` : 'Nada importante a melhorar.';
   return `${trend} ${rest}`.trim();
 }
+const CHECK = { feito: { icon: 'ti-circle-check', name: 'Feito', cls: 'ok' }, parcial: { icon: 'ti-progress', name: 'Em parte', cls: 'part' }, pendente: { icon: 'ti-circle-dashed', name: 'Ainda falta', cls: 'todo' } };
 function reportHtml(r) {
   const vis = r.problems.filter((p) => !p.ignored), ign = r.problems.filter((p) => p.ignored);
   const cls = CLASS_CLS[r.classification] || '', c = r.comparison;
-  const strengths = r.strengths || [];
+  const strengths = r.strengths || [], checks = r.previousCheck || [];
+  const done = checks.filter((x) => x.status === 'feito').length;
   return `<div class="ai-report${reportIsCurrent(r) ? '' : ' stale'}">
     <div class="rp-top"><b class="rp-big ${cls}">${r.scores.geral}</b><div><span class="rp-class ${cls}">${esc(r.classification)}</span><p class="rp-line">${esc(reportSentence(r, vis))}</p></div></div>
-    ${c && c.before !== null && (c.resolved.length || c.newProblems.length) ? `<div class="rp-cmp">${c.resolved.length ? `<div>✓ Resolvido: ${c.resolved.map(esc).join('; ')}</div>` : ''}${c.newProblems.length ? `<div>⚠ Novo: ${c.newProblems.map(esc).join('; ')}</div>` : ''}</div>` : ''}
+    ${r.message ? `<div class="rp-msg"><span class="rp-msg-who">✨ Gemini</span><p>${esc(r.message)}</p></div>` : ''}
+    ${checks.length ? `<div class="rp-sec rp-checks"><h4><i class="ti ti-list-check" aria-hidden="true"></i> O que você corrigiu (${done} de ${checks.length})</h4>${checks.map((x) => `<div class="rp-check ${CHECK[x.status].cls}"><i class="ti ${CHECK[x.status].icon}" aria-hidden="true"></i><div><b>${esc(x.title)}</b> <span>${CHECK[x.status].name}</span>${x.comment ? `<p>${esc(x.comment)}</p>` : ''}</div></div>`).join('')}</div>`
+      : c && c.before !== null && (c.resolved.length || c.newProblems.length) ? `<div class="rp-cmp">${c.resolved.length ? `<div>✓ Resolvido: ${c.resolved.map(esc).join('; ')}</div>` : ''}${c.newProblems.length ? `<div>⚠ Novo: ${c.newProblems.map(esc).join('; ')}</div>` : ''}</div>` : ''}
     ${strengths.length ? `<div class="rp-sec good"><h4><i class="ti ti-circle-check" aria-hidden="true"></i> O que está bom</h4><ul>${strengths.map((x) => `<li>${esc(x)}</li>`).join('')}</ul></div>` : ''}
-    <div class="rp-sec"><h4><i class="ti ti-pencil" aria-hidden="true"></i> O que melhorar</h4>
-      ${vis.length ? `<div class="rp-list">${vis.map(problemHtml).join('')}</div>` : '<p class="muted">Nada a melhorar apontado nesta análise.</p>'}
-      ${ign.length ? `<button type="button" class="link rp-ign" id="rpIgn">${aiState.showIgnored ? 'Ocultar' : 'Mostrar'} ${ign.length} ignorado(s)</button>${aiState.showIgnored ? ign.map(problemHtml).join('') : ''}` : ''}
+    <div class="rp-sec"><h4><i class="ti ti-pencil" aria-hidden="true"></i> O que melhorar${vis.length ? ` (${vis.length})` : ''}</h4>
+      ${vis.length ? `<div class="rp-list">${vis.map((p, i) => problemHtml(p, i + 1)).join('')}</div>` : '<p class="muted">Nada a melhorar apontado nesta análise.</p>'}
+      ${ign.length ? `<button type="button" class="link rp-ign" id="rpIgn">${aiState.showIgnored ? 'Ocultar' : 'Mostrar'} ${ign.length} ignorado(s)</button>${aiState.showIgnored ? ign.map((p) => problemHtml(p, 0)).join('') : ''}` : ''}
     </div>
+    ${vis.length && reportIsCurrent(r) ? '<div class="rp-next"><b>Depois de corrigir:</b> salve no Editor manual e clique em <b>Analisar novamente</b>. O Gemini confere item por item o que você mudou.</div>' : ''}
     <details class="rp-full"><summary>Ver análise completa</summary>
       <p>${esc(r.summary)}</p>
       ${r.counts.critico && r.scores.geral === 79 ? '<p class="muted">Enquanto houver ponto importante pendente, a nota geral fica no máximo em 79.</p>' : ''}
@@ -1742,14 +1747,16 @@ function reportHtml(r) {
     </details>
   </div>`;
 }
-function problemHtml(p) {
+function problemHtml(p, num) {
   const open = aiState.open.has(p.id), sev = SEV[p.severity] || SEV.melhoria;
-  const how = (p.change || []).length && /^No Editor manual/.test(p.suggestion || '') ? p.suggestion : (p.suggestion || '');
+  const steps = (p.steps || []).filter(Boolean);
   return `<div class="rp-prob ${sev.cls}${p.ignored ? ' ignored' : ''}" data-pid="${esc(p.id)}" data-el="${esc(p.element || '')}">
-    <div class="rp-p-head"><i class="ti ${sev.icon}" aria-hidden="true"></i><b>${esc(p.title)}</b><span class="rp-tag">${sev.one}</span></div>
-    <p class="rp-p-why">${esc(p.description)}</p>
-    ${how ? `<div class="rp-change"><b>Como melhorar:</b> ${esc(how)}</div>` : ''}
-    <div class="rp-p-act">${p.element ? `<button type="button" class="link" data-ploc="${esc(p.id)}">Localizar no fluxo</button>` : ''}<button type="button" class="link" data-pexp="${esc(p.id)}">${open ? 'Menos detalhes' : 'Por quê? / Ver no PDF'}</button>${p.ignored ? `<button type="button" class="link" data-punign="${esc(p.id)}">Considerar de novo</button>` : `<button type="button" class="link" data-pign="${esc(p.id)}">Ignorar</button>`}</div>
+    <div class="rp-p-head">${num ? `<span class="rp-num">${num}</span>` : `<i class="ti ${sev.icon}" aria-hidden="true"></i>`}<b>${esc(p.title)}</b><span class="rp-tag">${sev.one}</span></div>
+    <p class="rp-p-why">${esc(p.description)}${p.suggestion ? ` ${esc(p.suggestion)}` : ''}</p>
+    ${p.where ? `<div class="rp-row"><i class="ti ti-map-pin" aria-hidden="true"></i><div><b>Onde:</b> ${esc(p.where)}</div></div>` : ''}
+    ${p.whatToWrite ? `<div class="rp-row"><i class="ti ti-writing" aria-hidden="true"></i><div><b>O que escrever:</b> <span class="rp-write">${esc(p.whatToWrite)}</span> <button type="button" class="link" data-copy="${esc(p.whatToWrite)}">Copiar</button></div></div>` : ''}
+    ${steps.length ? `<div class="rp-steps"><b>Como fazer no Editor manual:</b><ol>${steps.map((x) => `<li>${esc(x)}</li>`).join('')}</ol></div>` : ''}
+    <div class="rp-p-act">${p.element ? `<button type="button" class="link" data-ploc="${esc(p.id)}">Mostrar no fluxograma</button>` : ''}<button type="button" class="link" data-pexp="${esc(p.id)}">${open ? 'Menos detalhes' : 'Por quê? / Ver no PDF'}</button>${p.ignored ? `<button type="button" class="link" data-punign="${esc(p.id)}">Considerar de novo</button>` : `<button type="button" class="link" data-pign="${esc(p.id)}">Ignorar</button>`}</div>
     ${open ? `<div class="rp-p-more"><p><b>Por quê:</b> ${esc(p.reason || '—')}</p><p>${p.pdfExcerpt ? `<b>No PDF:</b> “${esc(p.pdfExcerpt)}”` : '<span class="muted">Sem trecho correspondente no documento.</span>'}</p></div>` : ''}
   </div>`;
 }
@@ -1763,6 +1770,7 @@ function bindFeed() {
   const r = lastReport(), P = (id) => r?.problems.find((p) => p.id === id);
   on('[data-pign]', (b) => { P(b.dataset.pign).ignored = true; persistAI(); renderAssistant(); });
   on('[data-punign]', (b) => { P(b.dataset.punign).ignored = false; persistAI(); renderAssistant(); });
+  on('[data-copy]', async (b) => { try { await navigator.clipboard.writeText(b.dataset.copy); toast('✓ Texto copiado. No Editor manual, clique duas vezes na caixa e cole (Ctrl+V).', 4000); } catch { toast('Não deu para copiar automaticamente: selecione o texto e copie.'); } });
   on('[data-pexp]', (b) => { aiState.open.has(b.dataset.pexp) ? aiState.open.delete(b.dataset.pexp) : aiState.open.add(b.dataset.pexp); renderAssistant(); });
   on('[data-ploc]', (b) => { aiHighlight(P(b.dataset.ploc).element); $('#canvas')?.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); showCanvasOnPhone(); });
   $$('.rp-prob[data-el]').forEach((el) => { if (!el.dataset.el) return; el.onmouseenter = () => aiHighlight(el.dataset.el); el.onmouseleave = () => aiHighlight(''); });
@@ -1784,7 +1792,7 @@ async function aiAnalyze() {
   try {
     const ignoredKeys = aiData(it).reports.flatMap((x) => x.problems.filter((p) => p.ignored).map((p) => p.key));
     const body = { code: it.code, type: itemType(it), text: it.sourceText || '', title: it.title, versionLabel: '', changes: 0, ignoredKeys: [...new Set(ignoredKeys)],
-      previous: prev ? { scores: prev.scores, classification: prev.classification, problems: prev.problems.map(({ key, title, element, elementLabel, severity, ignored }) => ({ key, title, element, elementLabel, severity, ignored })) } : null };
+      previous: prev ? { scores: prev.scores, classification: prev.classification, problems: prev.problems.map(({ key, title, element, elementLabel, severity, ignored, where, suggestion, whatToWrite }) => ({ key, title, element, elementLabel, severity, ignored, where, suggestion, whatToWrite })) } : null };
     const r = await api('/api/gemini/analyze', body);
     console.info(`[Gemini análise] tipo=${r.type} · ${r.error ? 'erro ' + r.error : `nota ${r.scores.geral} · ${r.classification}`}`, r);
     if (r.error) { aiState.error = { code: r.error, short: r.short, detail: r.detail || r.message }; if (r.error === 'no_key' || r.error === 'bad_key') refreshGemini(); return; }

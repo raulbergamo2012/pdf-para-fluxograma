@@ -113,6 +113,39 @@ async function test(name, fn) { try { await fn(); passed++; console.log('  ✓ '
     assert(/SIMPLIFICADO/.test(c.system) && /SIMPLIFICADO/.test(c.ctx.formato), 'o Gemini é avisado');
   });
 
+  console.log('Onde, o que escrever, passo a passo e conversa');
+  await test('passo do PDF que falta: onde entra, o texto e o passo a passo no Editor manual', async () => {
+    const code = broken(gen(DOC, 'raias'));
+    const f = R.localFindings(fromMermaid(code), { type: 'raias', text: DOC });
+    const miss = f.find((p) => p.title === 'Falta um passo do PDF');
+    assert(/^Novo passo (entre|logo depois de|logo antes de) "/.test(miss.where), miss.where);
+    assert.strictEqual(miss.whatToWrite, 'Pagar');
+    assert(miss.steps.length >= 4 && miss.steps.some((x) => /escreva: Pagar/.test(x)) && /Salvar Edições/.test(miss.steps[miss.steps.length - 1]));
+    const long = f.find((p) => p.title === 'Texto longo demais');
+    assert(long.where.startsWith('"Enviar relatório') && /entre|depois de/.test(long.where) && long.whatToWrite && long.steps.some((x) => /troque o texto por/.test(x)));
+  });
+  await test('Gemini: mensagem em conversa, onde/o que escrever/passos, e conferência do que foi corrigido', async () => {
+    const code = gen(DOC, 'raias');
+    reviewReply = (ctx) => {
+      const n = node(ctx, /Informar valor/);
+      return { message: 'Seu fluxograma está bem encaminhado: segue a ordem do PDF. O que mais pesa é o passo P2 incompleto.', summary: 's', strengths: ['Segue a ordem do documento.'], scores: { fidelidade: 80, logica: 90, decisoes: 90, visual: 90, textos: 80, regrasTipo: 90 },
+        problems: [{ severity: 'melhoria', category: 'textos', element: n.id, title: 'Texto incompleto', description: 'Você escreveu só "Informar valor", mas o PDF pede valor e data.', reason: 'r', suggestion: 'Inclua a data.', where: '', whatToWrite: 'Informar valor e data', steps: ['Clique duas vezes em ' + n.id + ' e troque o texto.'] }],
+        previousCheck: ctx.analiseAnterior ? [{ title: 'Texto longo demais', status: 'feito', comment: 'Você encurtou o texto, ficou ótimo.' }, { title: 'Falta um passo do PDF', status: 'pendente', comment: 'O pagamento ainda não entrou.' }] : [] };
+    };
+    const r1 = await R.analyze({ code, type: 'raias', text: DOC }, G);
+    assert(/^Seu fluxograma/.test(r1.message) && !/\bP2\b/.test(r1.message), 'mensagem de conversa, sem ids: ' + r1.message);
+    const p = r1.problems.find((x) => x.title === 'Texto incompleto');
+    assert(/^"Informar valor", entre "/.test(p.where), 'onde preenchido pelo app: ' + p.where);
+    assert.strictEqual(p.whatToWrite, 'Informar valor e data');
+    assert(p.steps[0].includes('"Informar valor"') && /Salvar Edições/.test(p.steps[p.steps.length - 1]), 'passos citam a etapa pelo texto e terminam salvando');
+    assert.deepStrictEqual(r1.previousCheck, [], 'sem análise anterior, não há conferência');
+    const r2 = await R.analyze({ code, type: 'raias', text: DOC, previous: r1 }, G);
+    const rec = calls[calls.length - 1].ctx.analiseAnterior.recomendacoes;
+    assert(rec.some((x) => x.titulo === 'Texto incompleto' && x.textoSugerido === 'Informar valor e data'), 'o Gemini recebe o que recomendou antes');
+    assert(r2.previousCheck.length === 2 && r2.previousCheck[0].status === 'feito' && r2.previousCheck[1].status === 'pendente');
+    assert(/COMO ESCREVER/.test(calls[calls.length - 1].system) && /você/.test(calls[calls.length - 1].system));
+  });
+
   for (const type of TYPES) {
     const good = gen(DOC, type), bad = broken(good);
     const tag = `[${type}]`;

@@ -16,6 +16,17 @@ Aplicação local que transforma documentações (PDFs do Confluence, manuais, p
 
 Não há `npm install`: o projeto não tem dependências, e o Mermaid e o pdf.js já estão em `public/vendor`. Tudo funciona sem internet.
 
+## Novidades da versão 4.8.0: o Gemini explica onde e o que mudar, em conversa
+
+- **Mensagem em conversa:** no topo da análise, o Gemini escreve para você, como numa conversa ("Olhei seu fluxograma junto com o PDF…"), dizendo o que está bom e por onde começar.
+- **"O que melhorar" bem mais claro.** Cada item agora traz:
+  - **Onde:** a etapa pelo texto, entre quais etapas ela está e em qual raia ou fase. Para um passo que falta, diz entre quais etapas ele deve entrar.
+  - **O que escrever:** um texto curto pronto para a caixa, com o botão **Copiar**.
+  - **Como fazer no Editor manual:** passo a passo numerado (abrir o editor, arrastar a forma, ligar as setas, salvar).
+  - Os links "Mostrar no fluxograma", "Por quê? / Ver no PDF" e "Ignorar" continuam.
+- **Analisar de novo depois de corrigir:** depois de salvar no Editor manual, o botão vira **"Já corrigi: analisar novamente"**. O Gemini recebe as recomendações anteriores e mostra **"O que você corrigiu"**, item por item: Feito, Em parte ou Ainda falta, com um comentário.
+- Regras universais (valem para qualquer PDF). A chave continua só no servidor (`GEMINI_API_KEY` / `.env`).
+
 ## Novidades da versão 4.7.0: "Analisar com Gemini" (o Gemini só avalia)
 
 **Ideia:** o Gemini virou avaliador. Ele lê o PDF e o fluxograma, dá uma **nota de 0 a 100** e explica **o que está
